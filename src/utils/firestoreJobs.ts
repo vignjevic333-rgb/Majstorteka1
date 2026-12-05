@@ -3,11 +3,13 @@ import {
   deleteDoc,
   deleteField,
   doc,
+  documentId,
   getDoc,
   getDocs,
   increment,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -233,28 +235,57 @@ function docToOffer(docId: string, data: Record<string, unknown>): Offer {
   };
 }
 
+function buildActiveJobsQuery() {
+  return query(
+    collection(db, 'jobs'),
+    where('status', '==', 'active'),
+    orderBy('createdAt', 'desc'),
+    orderBy(documentId(), 'desc'),
+    limit(100)
+  );
+}
+
+function mapAndSortJobDocs(
+  docs: Array<{ id: string; data: () => Record<string, unknown> }>
+): JobPost[] {
+  const items = docs.map((docSnap) => docToJobPost(docSnap.id, docSnap.data()));
+  items.sort(
+    (a, b) =>
+      new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+  return items;
+}
+
+export async function fetchActiveJobsFromFirestore(): Promise<JobPost[]> {
+  const path = 'jobs';
+  try {
+    const snapshot = await getDocs(buildActiveJobsQuery());
+    return mapAndSortJobDocs(
+      snapshot.docs as Array<{ id: string; data: () => Record<string, unknown> }>
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
 export function subscribeToActiveJobs(
   onJobs: (jobs: JobPost[]) => void,
   onError?: (error: unknown) => void
 ): () => void {
   const path = 'jobs';
-  const q = query(
-    collection(db, path),
-    where('status', '==', 'active'),
-    limit(100)
-  );
+  const q = buildActiveJobsQuery();
 
   return onSnapshot(
     q,
     (snapshot) => {
-      const items = snapshot.docs.map((docSnap) =>
-        docToJobPost(docSnap.id, docSnap.data() as Record<string, unknown>)
+      if (snapshot.metadata.fromCache && snapshot.empty) {
+        return;
+      }
+      onJobs(
+        mapAndSortJobDocs(
+          snapshot.docs as Array<{ id: string; data: () => Record<string, unknown> }>
+        )
       );
-      items.sort(
-        (a, b) =>
-          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-      );
-      onJobs(items);
     },
     (error) => {
       try {

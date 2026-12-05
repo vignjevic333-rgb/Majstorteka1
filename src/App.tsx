@@ -73,6 +73,7 @@ import {
   createPromoApplicationInFirestore,
   deleteJobInFirestore,
   deleteOfferInFirestore,
+  fetchActiveJobsFromFirestore,
   fetchOffersForJobFromFirestore,
   fetchUserProfileFromFirestore,
   formatFirestoreUserError,
@@ -303,6 +304,8 @@ export default function App() {
   // Firebase Auth tracking
   const [firebaseAuthReady, setFirebaseAuthReady] = useState(false);
   const [firebaseUid, setFirebaseUid] = useState<string | null>(null);
+  const [firestoreSyncEpoch, setFirestoreSyncEpoch] = useState(0);
+  const firestoreRetryCountRef = useRef(0);
 
   const activePageRef = useRef(activePage);
   activePageRef.current = activePage;
@@ -466,18 +469,35 @@ export default function App() {
 
   // Real-time Firestore synchronization for all public active ads + site settings across devices
   useEffect(() => {
+    let disposed = false;
+    let retryTimer: number | null = null;
+
     const unsubscribeActiveJobs = subscribeToActiveJobs(
       (activeJobs) => {
+        firestoreRetryCountRef.current = 0;
         firestoreActiveJobsRef.current = activeJobs;
         mergeAllJobs();
       },
       (err) => {
-        showToast(
-          formatFirestoreUserError(
-            err,
-            'Trenutno nije moguće učitati oglase uživo iz baze.'
-          )
-        );
+        if (disposed) return;
+        const attempt = firestoreRetryCountRef.current + 1;
+        firestoreRetryCountRef.current = attempt;
+        if (attempt <= 3) {
+          const delayMs = Math.min(12000, 2000 * 2 ** (attempt - 1));
+          retryTimer = window.setTimeout(() => {
+            if (!disposed) {
+              setFirestoreSyncEpoch((prev) => prev + 1);
+            }
+          }, delayMs);
+        }
+        if (attempt >= 3) {
+          showToast(
+            formatFirestoreUserError(
+              err,
+              'Trenutno nije moguće učitati oglase uživo iz baze.'
+            )
+          );
+        }
       }
     );
     const unsubscribeSettings = subscribeToSiteSettings(
@@ -488,10 +508,64 @@ export default function App() {
     );
 
     return () => {
+      disposed = true;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
       unsubscribeActiveJobs();
       unsubscribeSettings();
     };
-  }, [mergeAllJobs, showToast]);
+  }, [firestoreSyncEpoch, mergeAllJobs, showToast]);
+
+  // Refresh active Firestore ads and re-arm listeners when device comes online or returns from background
+  useEffect(() => {
+    let lastHiddenAt = document.visibilityState === 'hidden' ? Date.now() : 0;
+    let refreshInFlight = false;
+
+    const refreshFromFirestore = async (resubscribe: boolean) => {
+      if (refreshInFlight) return;
+      refreshInFlight = true;
+      try {
+        const freshJobs = await fetchActiveJobsFromFirestore();
+        firestoreRetryCountRef.current = 0;
+        firestoreActiveJobsRef.current = freshJobs;
+        mergeAllJobs();
+      } catch {
+        // Real-time listener retry handles transient network issues
+      } finally {
+        refreshInFlight = false;
+        if (resubscribe) {
+          setFirestoreSyncEpoch((prev) => prev + 1);
+        }
+      }
+    };
+
+    const handleOnline = () => {
+      firestoreRetryCountRef.current = 0;
+      void refreshFromFirestore(true);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        lastHiddenAt = Date.now();
+        return;
+      }
+      if (document.visibilityState === 'visible') {
+        const hiddenDuration = lastHiddenAt ? Date.now() - lastHiddenAt : 0;
+        lastHiddenAt = 0;
+        if (hiddenDuration >= 10_000) {
+          void refreshFromFirestore(true);
+        }
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [mergeAllJobs]);
 
   // Real-time Firestore synchronization for signed-in owner's ads (including non-active/expired)
   useEffect(() => {
@@ -511,14 +585,14 @@ export default function App() {
     );
 
     return unsubscribeOwner;
-  }, [firebaseAuthReady, firebaseUid, mergeAllJobs]);
+  }, [firebaseAuthReady, firebaseUid, firestoreSyncEpoch, mergeAllJobs]);
 
   // Bootstrap demo/legacy ads & settings from server as secondary baseline
   useEffect(() => {
     let active = true;
     const loadBaseline = async () => {
       const existingUser = currentUserRef.current;
-      if (existingUser) {
+      if (existingUser && existingUser.authMethod !== 'google') {
         try {
           const synced = await syncSessionOnServer(existingUser);
           if (active) {

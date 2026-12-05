@@ -1775,8 +1775,25 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    const setNoCacheHeaders = (res: Response) => {
+      res.setHeader(
+        'Cache-Control',
+        'no-store, no-cache, must-revalidate, proxy-revalidate'
+      );
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    };
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html')) {
+            setNoCacheHeaders(res);
+          }
+        },
+      })
+    );
     app.get('*', (_req: Request, res: Response) => {
+      setNoCacheHeaders(res);
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
