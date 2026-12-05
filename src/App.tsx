@@ -68,12 +68,14 @@ import {
 } from './utils/api';
 import {
   acceptOfferInFirestore,
+  buildFallbackUserProfileFromFirebase,
   createJobInFirestore,
   createPromoApplicationInFirestore,
   deleteJobInFirestore,
   deleteOfferInFirestore,
   fetchOffersForJobFromFirestore,
   fetchUserProfileFromFirestore,
+  formatFirestoreUserError,
   generateFirestoreId,
   isFirebaseAdminUser,
   markExpiryReminderSentInFirestore,
@@ -277,6 +279,7 @@ export default function App() {
   } | null>(null);
 
   // Filters
+  const [homeBoardType, setHomeBoardType] = useState<JobBoardType>('potraznja');
   const [selectedCity, setSelectedCity] = useState<string>('');
   const [selectedCategory, setSelectedCategory] = useState<CategoryId | 'sve'>(
     initialRoute.category
@@ -430,14 +433,32 @@ export default function App() {
       const verifiedUid = fbUser && fbUser.emailVerified ? fbUser.uid : null;
       setFirebaseUid(verifiedUid);
 
-      if (verifiedUid && !currentUserRef.current) {
+      if (verifiedUid) {
         void fetchUserProfileFromFirestore(verifiedUid)
           .then((profile) => {
-            if (profile && !currentUserRef.current) {
-              setCurrentUser(profile);
+            if (profile) {
+              setCurrentUser((prev) =>
+                prev && prev.id === verifiedUid
+                  ? { ...prev, ...profile }
+                  : profile
+              );
+            } else if (!currentUserRef.current) {
+              const fallback = buildFallbackUserProfileFromFirebase();
+              if (fallback) {
+                setCurrentUser(fallback);
+              }
             }
           })
-          .catch(() => {});
+          .catch(() => {
+            if (!currentUserRef.current) {
+              const fallback = buildFallbackUserProfileFromFirebase();
+              if (fallback) {
+                setCurrentUser(fallback);
+              }
+            }
+          });
+      } else if (currentUserRef.current?.authMethod === 'google') {
+        setCurrentUser(null);
       }
     });
     return unsubscribe;
@@ -445,19 +466,32 @@ export default function App() {
 
   // Real-time Firestore synchronization for all public active ads + site settings across devices
   useEffect(() => {
-    const unsubscribeActiveJobs = subscribeToActiveJobs((activeJobs) => {
-      firestoreActiveJobsRef.current = activeJobs;
-      mergeAllJobs();
-    });
-    const unsubscribeSettings = subscribeToSiteSettings((fsSettings) => {
-      setSiteSettings(fsSettings);
-    });
+    const unsubscribeActiveJobs = subscribeToActiveJobs(
+      (activeJobs) => {
+        firestoreActiveJobsRef.current = activeJobs;
+        mergeAllJobs();
+      },
+      (err) => {
+        showToast(
+          formatFirestoreUserError(
+            err,
+            'Trenutno nije moguće učitati oglase uživo iz baze.'
+          )
+        );
+      }
+    );
+    const unsubscribeSettings = subscribeToSiteSettings(
+      (fsSettings) => {
+        setSiteSettings(fsSettings);
+      },
+      () => {}
+    );
 
     return () => {
       unsubscribeActiveJobs();
       unsubscribeSettings();
     };
-  }, [mergeAllJobs]);
+  }, [mergeAllJobs, showToast]);
 
   // Real-time Firestore synchronization for signed-in owner's ads (including non-active/expired)
   useEffect(() => {
@@ -467,10 +501,14 @@ export default function App() {
       return;
     }
 
-    const unsubscribeOwner = subscribeToOwnerJobs(firebaseUid, (ownerJobs) => {
-      firestoreOwnerJobsRef.current = ownerJobs;
-      mergeAllJobs();
-    });
+    const unsubscribeOwner = subscribeToOwnerJobs(
+      firebaseUid,
+      (ownerJobs) => {
+        firestoreOwnerJobsRef.current = ownerJobs;
+        mergeAllJobs();
+      },
+      () => {}
+    );
 
     return unsubscribeOwner;
   }, [firebaseAuthReady, firebaseUid, mergeAllJobs]);
@@ -1044,13 +1082,16 @@ export default function App() {
 
   const handlePublishJob = useCallback(
     async (
-      jobData: Omit<JobPost, 'id' | 'createdAt' | 'offers'> & { id?: string }
+      jobData: Omit<JobPost, 'id' | 'createdAt' | 'offers'> & { id?: string },
+      authorOverride?: UserProfile
     ): Promise<JobPost | null> => {
-      if (
-        !currentUser ||
-        !firebaseAuth.currentUser ||
-        !firebaseAuth.currentUser.emailVerified
-      ) {
+      const fbUser = firebaseAuth.currentUser;
+      const effectiveAuthor =
+        authorOverride ||
+        currentUserRef.current ||
+        buildFallbackUserProfileFromFirebase();
+
+      if (!fbUser || !fbUser.emailVerified || !effectiveAuthor) {
         const msg =
           'Za objavu oglasa i automatsku sinhronizaciju na svim uređajima prijavite se putem Google (Gmail) naloga.';
         showToast(msg);
@@ -1065,7 +1106,7 @@ export default function App() {
           boardType: targetBoard,
           status: 'active',
         },
-        currentUser
+        effectiveAuthor
       );
 
       if (
@@ -1077,6 +1118,7 @@ export default function App() {
         ];
       }
       mergeAllJobs();
+      setHomeBoardType(targetBoard);
       setSelectedCity('');
       setSelectedCategory('sve');
       setJobsRefreshVersion((v) => v + 1);
@@ -1087,7 +1129,7 @@ export default function App() {
       );
       return createdJob;
     },
-    [currentUser, mergeAllJobs, openAuthWithNotice, showToast]
+    [mergeAllJobs, openAuthWithNotice, showToast]
   );
 
   const handleViewPublishedAd = useCallback(
@@ -1328,13 +1370,18 @@ export default function App() {
       appData: Omit<PromoApplication, 'id' | 'createdAt'>,
       optionalJob?: Omit<JobPost, 'id' | 'createdAt' | 'offers'> & {
         id?: string;
-      }
+      },
+      authorOverride?: UserProfile
     ): Promise<JobPost | null> => {
+      const fbUser = firebaseAuth.currentUser;
+      const effectiveAuthor =
+        authorOverride ||
+        currentUserRef.current ||
+        buildFallbackUserProfileFromFirebase();
+
       if (
         optionalJob &&
-        (!currentUser ||
-          !firebaseAuth.currentUser ||
-          !firebaseAuth.currentUser.emailVerified)
+        (!fbUser || !fbUser.emailVerified || !effectiveAuthor)
       ) {
         const msg =
           'Za objavu oglasa i sinhronizaciju na svim uređajima prijavite se putem Google (Gmail) naloga.';
@@ -1343,19 +1390,19 @@ export default function App() {
         return null;
       }
 
-      if (firebaseAuth.currentUser?.emailVerified) {
+      if (fbUser?.emailVerified) {
         await createPromoApplicationInFirestore(appData).catch(() => {});
       }
 
       let createdJob: JobPost | null = null;
-      if (optionalJob && currentUser) {
+      if (optionalJob && effectiveAuthor) {
         createdJob = await createJobInFirestore(
           {
             ...optionalJob,
             status: 'active',
             expiresAt: computeAdExpiresAt(),
           },
-          currentUser
+          effectiveAuthor
         );
         if (
           !firestoreActiveJobsRef.current.some((j) => j.id === createdJob!.id)
@@ -1366,6 +1413,7 @@ export default function App() {
           ];
         }
         mergeAllJobs();
+        setHomeBoardType(createdJob.boardType || 'potraznja');
         setSelectedCity('');
         setSelectedCategory('sve');
         setJobsRefreshVersion((v) => v + 1);
@@ -1395,7 +1443,7 @@ export default function App() {
       );
       return createdJob;
     },
-    [currentUser, mergeAllJobs, openAuthWithNotice, showToast]
+    [mergeAllJobs, openAuthWithNotice, showToast]
   );
 
   const handleDeletePromoApplication = useCallback(
@@ -1656,12 +1704,18 @@ export default function App() {
             <HeroSection
               settings={siteSettings}
               currentUser={currentUser}
+              isFirebaseVerified={Boolean(firebaseUid)}
               descriptionInputRef={descriptionInputRef}
               preselectedCategory={preselectedHeroCategory}
               preselectedBoard={preselectedHeroBoard}
               onOpenAuth={(notice) => {
                 if (notice) showToast(notice);
                 openAuthWithNotice(notice);
+              }}
+              onGoogleVerifiedProfile={(user) => {
+                setCurrentUser(user);
+                setFirebaseUid(firebaseAuth.currentUser?.uid || user.id);
+                setAuthModalNotice(null);
               }}
               onPublishJob={handlePublishJob}
               onViewPublishedAd={handleViewPublishedAd}
@@ -1671,9 +1725,11 @@ export default function App() {
               jobs={safeJobs}
               refreshNonce={jobsRefreshVersion}
               currentUser={currentUser}
+              activeBoardType={homeBoardType}
               selectedCity={selectedCity}
               selectedCategory={selectedCategory}
               previewLimit={4}
+              onBoardTypeChange={setHomeBoardType}
               onCityChange={setSelectedCity}
               onCategoryChange={setSelectedCategory}
               onOpenSendOffer={(job) => {
@@ -1751,6 +1807,7 @@ export default function App() {
       {authModalOpen && (
         <AuthModal
           currentUser={currentUser}
+          isFirebaseVerified={Boolean(firebaseUid)}
           userJobs={
             currentUser
               ? safeJobs.filter(
@@ -1784,6 +1841,7 @@ export default function App() {
           }}
           onGoogleAuthSuccess={(user, isNewRegistration) => {
             setCurrentUser(user);
+            setFirebaseUid(firebaseAuth.currentUser?.uid || user.id);
             setAuthModalNotice(null);
             setAuthModalOpen(false);
             showToast(
@@ -1794,6 +1852,7 @@ export default function App() {
           }}
           onLogout={() => {
             setCurrentUser(null);
+            setFirebaseUid(null);
             void logoutUserOnServer();
             void firebaseSignOut(firebaseAuth).catch(() => {});
             showToast('Odjavili ste se sa profila.');
@@ -1805,10 +1864,16 @@ export default function App() {
         <PromoPackageModal
           initialPackageId={selectedPromoPackageId}
           currentUser={currentUser}
+          isFirebaseVerified={Boolean(firebaseUid)}
           onClose={() => setSelectedPromoPackageId(null)}
           onOpenAuth={(notice) => {
             if (notice) showToast(notice);
             openAuthWithNotice(notice);
+          }}
+          onGoogleVerifiedProfile={(user) => {
+            setCurrentUser(user);
+            setFirebaseUid(firebaseAuth.currentUser?.uid || user.id);
+            setAuthModalNotice(null);
           }}
           onSubmitApplication={handleSubmitPromoApplication}
         />

@@ -39,6 +39,85 @@ export function isFirebaseAdminUser(): boolean {
   );
 }
 
+export function isFirebaseVerifiedUser(): boolean {
+  const user = firebaseAuth.currentUser;
+  return Boolean(user && user.emailVerified);
+}
+
+export function buildFallbackUserProfileFromFirebase(
+  overrides?: Partial<UserProfile>
+): UserProfile | null {
+  const fbUser = firebaseAuth.currentUser;
+  if (!fbUser || !fbUser.emailVerified) return null;
+
+  const email = (overrides?.email || fbUser.email || '').trim();
+  const name = (
+    overrides?.name ||
+    fbUser.displayName ||
+    email.split('@')[0] ||
+    'Korisnik'
+  )
+    .trim()
+    .slice(0, 120);
+
+  return {
+    id: fbUser.uid,
+    name,
+    email,
+    phone: (overrides?.phone || '').trim(),
+    city: (overrides?.city || '').trim(),
+    accountType: overrides?.accountType || 'trazim-pomoc',
+    companyName: overrides?.companyName?.trim() || undefined,
+    pib: overrides?.pib?.trim() || undefined,
+    wantsNotifications: overrides?.wantsNotifications ?? true,
+    authMethod: 'google',
+    isPro: Boolean(overrides?.isPro),
+    createdAt: overrides?.createdAt || new Date().toISOString(),
+  };
+}
+
+export function formatFirestoreUserError(
+  error: unknown,
+  fallback = 'Došlo je do greške u komunikaciji sa Firestore bazom. Pokušajte ponovo.'
+): string {
+  if (!(error instanceof Error)) return fallback;
+  const raw = error.message?.trim() || '';
+  if (!raw) return fallback;
+
+  let innerError = raw;
+  if (raw.startsWith('{') && raw.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: unknown };
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        innerError = parsed.error.trim();
+      }
+    } catch {
+      // Keep raw string
+    }
+  }
+
+  const lower = innerError.toLowerCase();
+  if (
+    lower.includes('missing or insufficient permissions') ||
+    lower.includes('permission-denied') ||
+    lower.includes('permission denied')
+  ) {
+    return 'Upis u bazu zahteva važeću Google (Gmail) prijavu i ispravno popunjena polja. Proverite prijavu i pokušajte ponovo.';
+  }
+  if (lower.includes('unauthenticated')) {
+    return 'Sesija je istekla. Prijavite se ponovo putem Google (Gmail) naloga.';
+  }
+  if (
+    lower.includes('unavailable') ||
+    lower.includes('network') ||
+    lower.includes('offline')
+  ) {
+    return 'Veza sa Firestore bazom trenutno nije dostupna. Proverite internet konekciju i pokušajte ponovo.';
+  }
+
+  return innerError;
+}
+
 export function generateFirestoreId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `${prefix}-${Date.now()}-${rand}`;
@@ -155,7 +234,8 @@ function docToOffer(docId: string, data: Record<string, unknown>): Offer {
 }
 
 export function subscribeToActiveJobs(
-  onJobs: (jobs: JobPost[]) => void
+  onJobs: (jobs: JobPost[]) => void,
+  onError?: (error: unknown) => void
 ): () => void {
   const path = 'jobs';
   const q = query(
@@ -177,14 +257,19 @@ export function subscribeToActiveJobs(
       onJobs(items);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped);
+      }
     }
   );
 }
 
 export function subscribeToOwnerJobs(
   uid: string,
-  onJobs: (jobs: JobPost[]) => void
+  onJobs: (jobs: JobPost[]) => void,
+  onError?: (error: unknown) => void
 ): () => void {
   const path = 'jobs';
   const q = query(
@@ -206,13 +291,18 @@ export function subscribeToOwnerJobs(
       onJobs(items);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped);
+      }
     }
   );
 }
 
 export function subscribeToSiteSettings(
-  onSettings: (settings: SiteSettings) => void
+  onSettings: (settings: SiteSettings) => void,
+  onError?: (error: unknown) => void
 ): () => void {
   const path = 'settings/site';
   return onSnapshot(
@@ -231,7 +321,11 @@ export function subscribeToSiteSettings(
       }
     },
     (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (wrapped) {
+        onError?.(wrapped);
+      }
     }
   );
 }
@@ -268,6 +362,19 @@ export async function createJobInFirestore(
   const ownerName = (currentUser.companyName || currentUser.name || contact)
     .trim()
     .slice(0, 120);
+  const resolvedTitle =
+    title.length >= 2 ? title : description.slice(0, 68).trim();
+
+  if (description.length < 10 || resolvedTitle.length < 2) {
+    throw new Error('Opis posla mora imati između 10 i 3000 karaktera.');
+  }
+  if (city.length < 2) {
+    throw new Error('Unesite grad ili mesto (najmanje 2 slova).');
+  }
+  if (contact.length < 2) {
+    throw new Error('Unesite vaše ime ili naziv firme (najmanje 2 karaktera).');
+  }
+
   const expiresAt = computeAdExpiresAt();
   const boardType = jobData.boardType === 'ponuda' ? 'ponuda' : 'potraznja';
   const adminFlag = isFirebaseAdminUser();
@@ -284,7 +391,7 @@ export async function createJobInFirestore(
   const payload: Record<string, unknown> = {
     id,
     authorUid: fbUser.uid,
-    title: title.length >= 2 ? title : description.slice(0, 68),
+    title: resolvedTitle,
     description,
     city,
     category: jobData.category,

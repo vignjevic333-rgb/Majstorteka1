@@ -31,9 +31,11 @@ interface JobBoardSectionProps {
   jobs: JobPost[];
   refreshNonce?: number;
   currentUser?: UserProfile | null;
+  activeBoardType?: 'potraznja' | 'ponuda';
   selectedCity: string;
   selectedCategory: CategoryId | 'sve';
   previewLimit?: number;
+  onBoardTypeChange?: (board: 'potraznja' | 'ponuda') => void;
   onCityChange: (city: string) => void;
   onCategoryChange: (cat: CategoryId | 'sve') => void;
   onOpenSendOffer: (job: JobPost) => void;
@@ -49,9 +51,11 @@ export const JobBoardSection: React.FC<JobBoardSectionProps> = ({
   jobs,
   refreshNonce = 0,
   currentUser,
+  activeBoardType,
   selectedCity,
   selectedCategory,
   previewLimit,
+  onBoardTypeChange,
   onCityChange,
   onCategoryChange,
   onOpenSendOffer,
@@ -62,6 +66,14 @@ export const JobBoardSection: React.FC<JobBoardSectionProps> = ({
   onOpenAllJobsPage,
   onOpenProvidersPage,
 }) => {
+  const [internalBoard, setInternalBoard] = useState<'potraznja' | 'ponuda'>(
+    'potraznja'
+  );
+  const effectiveBoard = activeBoardType || internalBoard;
+  const setBoard = (nextBoard: 'potraznja' | 'ponuda') => {
+    setInternalBoard(nextBoard);
+    onBoardTypeChange?.(nextBoard);
+  };
   const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
@@ -74,9 +86,29 @@ export const JobBoardSection: React.FC<JobBoardSectionProps> = ({
     () =>
       jobs.filter(
         (job) =>
-          (job.boardType || 'potraznja') === 'potraznja' &&
+          (job.boardType || 'potraznja') === effectiveBoard &&
           (job.status || 'active') === 'active'
       ),
+    [jobs, effectiveBoard]
+  );
+
+  const potraznjaCount = useMemo(
+    () =>
+      jobs.filter(
+        (job) =>
+          (job.boardType || 'potraznja') === 'potraznja' &&
+          (job.status || 'active') === 'active'
+      ).length,
+    [jobs]
+  );
+
+  const ponudaCount = useMemo(
+    () =>
+      jobs.filter(
+        (job) =>
+          job.boardType === 'ponuda' &&
+          (job.status || 'active') === 'active'
+      ).length,
     [jobs]
   );
 
@@ -136,16 +168,20 @@ export const JobBoardSection: React.FC<JobBoardSectionProps> = ({
     >
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         {/* Section Header */}
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-7">
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-5">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-orange-600 mb-1.5">
               Uživo tabla poslova
             </p>
             <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
-              Aktivni oglasi korisnika (Potražnja)
+              {effectiveBoard === 'ponuda'
+                ? 'Aktivne ponude majstora i firmi'
+                : 'Aktivni oglasi korisnika (Potražnja)'}
             </h2>
             <p className="text-sm sm:text-base text-slate-600 mt-1.5 max-w-2xl">
-              Pregledaj aktuelne zahteve iz komšiluka i pošalji svoju ponudu sa ukupnom cenom u dinarima.
+              {effectiveBoard === 'ponuda'
+                ? 'Pregledaj registrovane majstore i firme iz komšiluka i zatraži ponudu za svoj posao.'
+                : 'Pregledaj aktuelne zahteve iz komšiluka i pošalji svoju ponudu sa ukupnom cenom u dinarima.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 shrink-0">
@@ -156,10 +192,14 @@ export const JobBoardSection: React.FC<JobBoardSectionProps> = ({
               </span>{' '}
               oglasa
             </div>
-            {onOpenAllJobsPage && (
+            {(effectiveBoard === 'ponuda' ? onOpenProvidersPage : onOpenAllJobsPage) && (
               <button
                 type="button"
-                onClick={onOpenAllJobsPage}
+                onClick={
+                  effectiveBoard === 'ponuda'
+                    ? onOpenProvidersPage
+                    : onOpenAllJobsPage
+                }
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-[#14366E] hover:bg-[#0F2A57] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <span>Svi oglasi po sekcijama</span>
@@ -167,6 +207,32 @@ export const JobBoardSection: React.FC<JobBoardSectionProps> = ({
               </button>
             )}
           </div>
+        </div>
+
+        {/* Board Switcher: Potražnja vs Ponuda majstora */}
+        <div className="flex flex-wrap items-center gap-2 mb-5">
+          <button
+            type="button"
+            onClick={() => setBoard('potraznja')}
+            className={`px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg border transition-colors cursor-pointer ${
+              effectiveBoard === 'potraznja'
+                ? 'bg-[#F97316] text-white border-[#F97316]'
+                : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
+            }`}
+          >
+            Potražnja (Tražim majstora) · {potraznjaCount}
+          </button>
+          <button
+            type="button"
+            onClick={() => setBoard('ponuda')}
+            className={`px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg border transition-colors cursor-pointer ${
+              effectiveBoard === 'ponuda'
+                ? 'bg-[#14366E] text-white border-[#14366E]'
+                : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
+            }`}
+          >
+            Ponuda majstora i firmi · {ponudaCount}
+          </button>
         </div>
 
         {/* Filter Toolbar */}
@@ -483,7 +549,7 @@ export const JobBoardSection: React.FC<JobBoardSectionProps> = ({
                 onClick={onOpenAllJobsPage}
                 className="inline-flex items-center gap-2 px-6 py-3 text-sm sm:text-base font-semibold text-white bg-[#14366E] hover:bg-[#0F2A57] rounded-xl shadow-xs transition-colors cursor-pointer"
               >
-                <span>Potražnja: svi oglasi po sekcijama ({demandJobs.length})</span>
+                <span>Potražnja: svi oglasi po sekcijama ({potraznjaCount})</span>
                 <ArrowRight className="w-4 h-4" aria-hidden="true" />
               </button>
             )}
@@ -493,7 +559,7 @@ export const JobBoardSection: React.FC<JobBoardSectionProps> = ({
                 onClick={onOpenProvidersPage}
                 className="inline-flex items-center gap-2 px-6 py-3 text-sm sm:text-base font-semibold text-[#14366E] bg-white hover:bg-orange-50 border border-slate-300 hover:border-[#F97316] rounded-xl shadow-xs transition-colors cursor-pointer"
               >
-                <span>Ponuda majstora i firmi</span>
+                <span>Ponuda majstora i firmi ({ponudaCount})</span>
                 <ArrowRight className="w-4 h-4 text-[#F97316]" aria-hidden="true" />
               </button>
             )}

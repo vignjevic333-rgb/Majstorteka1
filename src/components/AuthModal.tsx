@@ -34,7 +34,9 @@ import {
   completeGoogleRegistrationOnServer,
 } from '../utils/api';
 import {
+  buildFallbackUserProfileFromFirebase,
   fetchUserProfileFromFirestore,
+  formatFirestoreUserError,
   syncUserProfileToFirestore,
 } from '../utils/firestoreJobs';
 import {
@@ -44,6 +46,7 @@ import {
 
 interface AuthModalProps {
   currentUser: UserProfile | null;
+  isFirebaseVerified?: boolean;
   userJobs?: JobPost[];
   noticeMessage?: string | null;
   onClose: () => void;
@@ -90,6 +93,7 @@ const AUTH_METHOD_LABELS: Record<AuthMethod, string> = {
 
 export const AuthModal: React.FC<AuthModalProps> = ({
   currentUser,
+  isFirebaseVerified,
   userJobs = [],
   noticeMessage,
   onClose,
@@ -99,6 +103,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onGoogleAuthSuccess,
   onLogout,
 }) => {
+  const hasVerifiedFirebaseAuth =
+    isFirebaseVerified ?? Boolean(firebaseAuth.currentUser?.emailVerified);
   const [activeTab, setActiveTab] = useState<'register' | 'pin'>(
     currentUser?.isPro && !noticeMessage ? 'pin' : 'register'
   );
@@ -157,33 +163,68 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       const credential = await signInWithPopup(firebaseAuth, googleAuthProvider);
       const idToken = await credential.user.getIdToken();
-      const result = await authenticateWithGoogleOnServer(idToken);
 
-      if (result.exists) {
-        // Postojeći korisnik: odmah uloguj, sinhronizuj u Firestore i zatvori prozor
-        void syncUserProfileToFirestore(result.user).catch(() => {});
+      const [fsProfile, serverResult] = await Promise.all([
+        fetchUserProfileFromFirestore(credential.user.uid).catch(() => null),
+        authenticateWithGoogleOnServer(idToken).catch(() => null),
+      ]);
+
+      const resolvedExistingProfile =
+        fsProfile &&
+        fsProfile.city.trim().length >= 2 &&
+        fsProfile.phone.trim().length >= 6
+          ? fsProfile
+          : serverResult && serverResult.exists
+            ? {
+                ...serverResult.user,
+                id: credential.user.uid,
+                authMethod: 'google' as const,
+              }
+            : null;
+
+      if (resolvedExistingProfile) {
+        await syncUserProfileToFirestore(resolvedExistingProfile).catch(
+          () => {}
+        );
         setIsGoogleLoading(false);
-        onGoogleAuthSuccess(result.user, false);
+        onGoogleAuthSuccess(resolvedExistingProfile, false);
         return;
       }
 
-      const existingFsProfile = await fetchUserProfileFromFirestore(
-        credential.user.uid
-      ).catch(() => null);
-
+      // Ako korisnik već ima lokalno popunjen grad i telefon u trenutnoj sesiji, automatski dovrši profil
       if (
-        existingFsProfile &&
-        existingFsProfile.city.trim().length >= 2 &&
-        existingFsProfile.phone.trim().length >= 6
+        currentUser &&
+        currentUser.city.trim().length >= 2 &&
+        normalizePhoneToInternational(currentUser.phone)
       ) {
-        setIsGoogleLoading(false);
-        onGoogleAuthSuccess(existingFsProfile, false);
-        return;
+        const autoCompleted = buildFallbackUserProfileFromFirebase({
+          ...currentUser,
+          name:
+            credential.user.displayName ||
+            currentUser.name ||
+            'Korisnik',
+          email: credential.user.email || currentUser.email,
+        });
+        if (autoCompleted) {
+          await syncUserProfileToFirestore(autoCompleted).catch(() => {});
+          void completeGoogleRegistrationOnServer({
+            idToken,
+            city: autoCompleted.city,
+            phone: autoCompleted.phone,
+            accountType: autoCompleted.accountType,
+            companyName: autoCompleted.companyName,
+            pib: autoCompleted.pib,
+            wantsNotifications: autoCompleted.wantsNotifications,
+          }).catch(() => {});
+          setIsGoogleLoading(false);
+          onGoogleAuthSuccess(autoCompleted, false);
+          return;
+        }
       }
 
       const googleProfile =
-        'googleProfile' in result
-          ? result.googleProfile
+        serverResult && 'googleProfile' in serverResult
+          ? serverResult.googleProfile
           : {
               email: credential.user.email || '',
               name: credential.user.displayName || 'Korisnik',
@@ -258,11 +299,29 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     setIsSubmitting(true);
     try {
+      const fbUser = firebaseAuth.currentUser;
       const freshToken =
-        (await firebaseAuth.currentUser?.getIdToken().catch(() => null)) ||
+        (await fbUser?.getIdToken().catch(() => null)) ||
         googlePendingProfile.idToken;
 
-      const res = await completeGoogleRegistrationOnServer({
+      const directProfile: UserProfile = {
+        id: fbUser?.uid || `usr-${Date.now()}`,
+        name: fbUser?.displayName || googlePendingProfile.name || 'Korisnik',
+        email: fbUser?.email || googlePendingProfile.email,
+        phone: trimmedPhone,
+        city: trimmedCity,
+        accountType,
+        companyName: accountType === 'firma' ? trimmedCompany : undefined,
+        pib: accountType === 'firma' && trimmedPib ? trimmedPib : undefined,
+        wantsNotifications,
+        authMethod: 'google',
+        isPro: false,
+        createdAt: new Date().toISOString(),
+      };
+
+      await syncUserProfileToFirestore(directProfile);
+
+      const serverRes = await completeGoogleRegistrationOnServer({
         idToken: freshToken,
         city: trimmedCity,
         phone: trimmedPhone,
@@ -270,9 +329,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         companyName: accountType === 'firma' ? trimmedCompany : undefined,
         pib: accountType === 'firma' ? trimmedPib || undefined : undefined,
         wantsNotifications,
-      });
+      }).catch(() => null);
 
-      void syncUserProfileToFirestore(res.user).catch(() => {});
+      const finalUser: UserProfile = serverRes?.user
+        ? {
+            ...serverRes.user,
+            id: directProfile.id,
+            authMethod: 'google',
+          }
+        : directProfile;
 
       void submitToWeb3Forms({
         tip_forme: 'Registracija korisnika putem Google naloga na Majstorteci',
@@ -291,13 +356,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       });
 
       setIsSubmitting(false);
-      onGoogleAuthSuccess(res.user, true);
+      onGoogleAuthSuccess(finalUser, true);
     } catch (err) {
       setIsSubmitting(false);
       setRegError(
-        err instanceof Error
-          ? err.message
-          : 'Kreiranje profila nije uspelo. Pokušajte ponovo.'
+        formatFirestoreUserError(
+          err,
+          'Kreiranje profila nije uspelo. Pokušajte ponovo.'
+        )
       );
     }
   };
@@ -478,40 +544,63 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
         {/* Active session status bar */}
         {currentUser && (
-          <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <UserCheck className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
-              <span className="font-semibold text-slate-900">
-                {currentUser.companyName || currentUser.name}
-              </span>
-              <span className="text-slate-500">
-                ({ACCOUNT_TYPE_LABELS[currentUser.accountType]})
-              </span>
-              {currentUser.isPro && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 font-bold text-[11px]">
-                  <Crown className="w-3 h-3 text-amber-600" aria-hidden="true" />
-                  <span>PRO nalog</span>
+          <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <UserCheck className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
+                <span className="font-semibold text-slate-900">
+                  {currentUser.companyName || currentUser.name}
                 </span>
-              )}
-              {currentUser.isPro && currentUser.accountType === 'firma' && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-[11px]">
-                  <BadgeCheck className="w-3 h-3" aria-hidden="true" />
-                  <span>Proverena firma</span>
+                <span className="text-slate-500">
+                  ({ACCOUNT_TYPE_LABELS[currentUser.accountType]})
                 </span>
-              )}
+                {hasVerifiedFirebaseAuth && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 font-semibold text-[11px]">
+                    Google verifikovan
+                  </span>
+                )}
+                {currentUser.isPro && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 font-bold text-[11px]">
+                    <Crown className="w-3 h-3 text-amber-600" aria-hidden="true" />
+                    <span>PRO nalog</span>
+                  </span>
+                )}
+                {currentUser.isPro && currentUser.accountType === 'firma' && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-[11px]">
+                    <BadgeCheck className="w-3 h-3" aria-hidden="true" />
+                    <span>Proverena firma</span>
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onLogout();
+                  setLoginSuccessUser(null);
+                  setRegSuccess(null);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 font-medium text-red-600 hover:bg-red-50 rounded-md transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Odjavi se</span>
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                onLogout();
-                setLoginSuccessUser(null);
-                setRegSuccess(null);
-              }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 font-medium text-red-600 hover:bg-red-50 rounded-md transition-colors cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Odjavi se</span>
-            </button>
+
+            {!hasVerifiedFirebaseAuth && !googlePendingProfile && (
+              <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <p className="text-[12px] text-amber-950 leading-snug">
+                  Ovaj profil još nije povezan sa Google sesijom. Za direktan upis oglasa i ponuda u bazu povežite Google nalog:
+                </p>
+                <button
+                  type="button"
+                  disabled={isGoogleLoading}
+                  onClick={handleGoogleAuthClick}
+                  className="px-3 py-1.5 text-xs font-semibold text-white bg-[#14366E] hover:bg-[#0F2A57] disabled:opacity-60 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {isGoogleLoading ? 'Povezivanje...' : 'Poveži Google nalog'}
+                </button>
+              </div>
+            )}
           </div>
         )}
 

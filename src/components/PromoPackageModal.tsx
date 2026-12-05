@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Tag, X } from 'lucide-react';
+import { signInWithPopup } from 'firebase/auth';
 import { CATEGORIES, EMPLOYER_PACKAGES } from '../data/initialData';
-import { firebaseAuth } from '../firebase';
+import { firebaseAuth, googleAuthProvider } from '../firebase';
 import { CityAutocompleteInput } from './CityAutocompleteInput';
 import {
   CategoryId,
@@ -14,7 +15,13 @@ import {
   PromoApplication,
   UserProfile,
 } from '../types/poslomat';
-import { generateFirestoreId } from '../utils/firestoreJobs';
+import {
+  buildFallbackUserProfileFromFirebase,
+  fetchUserProfileFromFirestore,
+  formatFirestoreUserError,
+  generateFirestoreId,
+  syncUserProfileToFirestore,
+} from '../utils/firestoreJobs';
 import {
   sendAdPublishedNotificationEmail,
   submitToWeb3Forms,
@@ -24,23 +31,34 @@ import {
 interface PromoPackageModalProps {
   initialPackageId: PackageId;
   currentUser: UserProfile | null;
+  isFirebaseVerified?: boolean;
   onClose: () => void;
   onOpenAuth: (notice?: string) => void;
+  onGoogleVerifiedProfile?: (
+    user: UserProfile,
+    isNewRegistration?: boolean
+  ) => void;
   onSubmitApplication: (
     application: Omit<PromoApplication, 'id' | 'createdAt'>,
     optionalJob?: Omit<JobPost, 'id' | 'createdAt' | 'offers'> & {
       id?: string;
-    }
+    },
+    authorOverride?: UserProfile
   ) => Promise<JobPost | null>;
 }
 
 export const PromoPackageModal: React.FC<PromoPackageModalProps> = ({
   initialPackageId,
   currentUser,
+  isFirebaseVerified,
   onClose,
   onOpenAuth,
+  onGoogleVerifiedProfile,
   onSubmitApplication,
 }) => {
+  const hasVerifiedFirebaseAuth = Boolean(
+    isFirebaseVerified || firebaseAuth.currentUser?.emailVerified
+  );
   const [packageId, setPackageId] = useState<PackageId>(initialPackageId);
   const [employerName, setEmployerName] = useState(
     currentUser?.companyName || currentUser?.name || ''
@@ -115,27 +133,14 @@ export const PromoPackageModal: React.FC<PromoPackageModalProps> = ({
       return;
     }
 
-    let optionalJob:
-      | (Omit<JobPost, 'id' | 'createdAt' | 'offers'> & { id?: string })
-      | undefined;
-    let draftJobForEmail: JobPost | null = null;
-    let trimmedJobEmail = '';
+    let validatedDesc = '';
+    let validatedPhone = '';
+    let validatedEmail = '';
+    let validatedBudget: number | null = null;
 
     if (publishNow) {
-      if (
-        !currentUser ||
-        !firebaseAuth.currentUser ||
-        !firebaseAuth.currentUser.emailVerified
-      ) {
-        const authRequiredMessage =
-          'Kreiranje i objavljivanje oglasa dozvoljeno je isključivo prijavljenim korisnicima. Prijava putem Google naloga je neophodna.';
-        setErrorMsg(authRequiredMessage);
-        onOpenAuth(authRequiredMessage);
-        return;
-      }
-
-      const trimmedDesc = jobDescription.trim();
-      if (trimmedDesc.length < 10 || trimmedDesc.length > 3000) {
+      validatedDesc = jobDescription.trim();
+      if (validatedDesc.length < 10 || validatedDesc.length > 3000) {
         setErrorMsg(
           'Ako želite odmah da objavite oglas, opišite posao između 10 i 3000 karaktera (ili odčekirajte opciju).'
         );
@@ -150,96 +155,168 @@ export const PromoPackageModal: React.FC<PromoPackageModalProps> = ({
         );
         return;
       }
+      validatedPhone = normalizedJobPhone;
 
-      trimmedJobEmail = (
+      validatedEmail = (
         jobEmail.trim() ||
-        currentUser.email ||
-        firebaseAuth.currentUser.email ||
+        currentUser?.email ||
+        firebaseAuth.currentUser?.email ||
         ''
       ).trim();
-      if (!trimmedJobEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedJobEmail)) {
+      if (!validatedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(validatedEmail)) {
         setErrorMsg('Unesite ispravnu e-mail adresu za slanje potvrde objave oglasa.');
         return;
       }
 
-      let parsedBudget: number | null = null;
       if (budgetInput.trim() !== '') {
         const numeric = Number(budgetInput.replace(/\D/g, ''));
         if (Number.isNaN(numeric) || numeric <= 0 || numeric > 100000000) {
           setErrorMsg('Okvirni budžet mora biti pozitivan iznos u dinarima (RSD).');
           return;
         }
-        parsedBudget = numeric;
+        validatedBudget = numeric;
       }
-
-      const firstSentence = trimmedDesc.split(/[.!?\n]/)[0]?.trim() || trimmedDesc;
-      const derivedTitle =
-        firstSentence.length <= 68
-          ? firstSentence
-          : `${firstSentence.slice(0, 65).trim()}...`;
-
-      const preGeneratedJobId = generateFirestoreId('job');
-      const nowIso = new Date().toISOString();
-
-      optionalJob = {
-        id: preGeneratedJobId,
-        title: derivedTitle,
-        description: trimmedDesc,
-        city: city.trim(),
-        category,
-        contact: employerName.trim(),
-        phone: normalizedJobPhone,
-        budgetRsd: parsedBudget,
-        isFeatured: packageId === 'istaknuti' || packageId === 'biznis',
-        packageType: packageId,
-        boardType: publishBoardType,
-        verifiedFirm: packageId === 'biznis' ? true : undefined,
-      };
-
-      draftJobForEmail = {
-        id: preGeneratedJobId,
-        authorUid: firebaseAuth.currentUser.uid,
-        ownerId: firebaseAuth.currentUser.uid,
-        ownerName: employerName.trim(),
-        ownerEmail: trimmedJobEmail,
-        title: derivedTitle,
-        description: trimmedDesc,
-        city: city.trim(),
-        category,
-        contact: employerName.trim(),
-        phone: normalizedJobPhone,
-        budgetRsd: parsedBudget,
-        createdAt: nowIso,
-        expiresAt: computeAdExpiresAt(nowIso),
-        offers: [],
-        offersCount: 0,
-        status: 'active',
-        isFeatured: packageId === 'istaknuti' || packageId === 'biznis',
-        packageType: packageId,
-        boardType: publishBoardType,
-        verifiedFirm: packageId === 'biznis' ? true : undefined,
-      };
     }
 
     setIsSubmitting(true);
 
-    const normalizedReferralCode =
-      isPaidPromoPackage && referralCode.trim() !== ''
-        ? referralCode.trim().toUpperCase()
-        : undefined;
-
-    const promoPayload: Omit<PromoApplication, 'id' | 'createdAt'> = {
-      employerName: employerName.trim(),
-      contact: contact.trim(),
-      city: city.trim(),
-      packageId,
-      packageName: selectedPackage.name,
-      note: note.trim() || undefined,
-      referralCode: normalizedReferralCode,
-      referralApproved: false,
-    };
+    let optionalJob:
+      | (Omit<JobPost, 'id' | 'createdAt' | 'offers'> & { id?: string })
+      | undefined;
+    let draftJobForEmail: JobPost | null = null;
+    let trimmedJobEmail = validatedEmail;
+    let activeUser: UserProfile | undefined = currentUser || undefined;
 
     try {
+      if (publishNow) {
+        if (
+          !firebaseAuth.currentUser ||
+          !firebaseAuth.currentUser.emailVerified
+        ) {
+          const credential = await signInWithPopup(firebaseAuth, googleAuthProvider);
+          if (!credential.user.emailVerified) {
+            throw new Error(
+              'Vaš Google nalog nema potvrđenu e-mail adresu. Koristite potvrđeni Gmail nalog.'
+            );
+          }
+          const existingFsProfile = await fetchUserProfileFromFirestore(
+            credential.user.uid
+          ).catch(() => null);
+          const resolved =
+            existingFsProfile ||
+            buildFallbackUserProfileFromFirebase({
+              ...currentUser,
+              name: employerName.trim() || credential.user.displayName || 'Korisnik',
+              email: credential.user.email || validatedEmail,
+              phone: validatedPhone,
+              city: city.trim(),
+              accountType:
+                currentUser?.accountType ||
+                (publishBoardType === 'ponuda'
+                  ? 'samostalni-majstor'
+                  : 'trazim-pomoc'),
+            });
+          if (resolved) {
+            await syncUserProfileToFirestore(resolved).catch(() => {});
+            onGoogleVerifiedProfile?.(resolved, !existingFsProfile);
+            activeUser = resolved;
+          }
+        }
+
+        const verifiedFbUser = firebaseAuth.currentUser;
+        if (!verifiedFbUser || !verifiedFbUser.emailVerified) {
+          throw new Error(
+            'Kreiranje i objavljivanje oglasa zahteva prijavu putem Google (Gmail) naloga.'
+          );
+        }
+
+        if (!activeUser) {
+          activeUser =
+            buildFallbackUserProfileFromFirebase({
+              name: employerName.trim(),
+              email: validatedEmail || verifiedFbUser.email || '',
+              phone: validatedPhone,
+              city: city.trim(),
+              accountType:
+                publishBoardType === 'ponuda'
+                  ? 'samostalni-majstor'
+                  : 'trazim-pomoc',
+            }) || undefined;
+        }
+
+        trimmedJobEmail = (
+          validatedEmail ||
+          verifiedFbUser.email ||
+          activeUser?.email ||
+          ''
+        ).trim();
+
+        const firstSentence =
+          validatedDesc.split(/[.!?\n]/)[0]?.trim() || validatedDesc;
+        const derivedTitle =
+          firstSentence.length <= 68
+            ? firstSentence
+            : `${firstSentence.slice(0, 65).trim()}...`;
+
+        const preGeneratedJobId = generateFirestoreId('job');
+        const nowIso = new Date().toISOString();
+
+        optionalJob = {
+          id: preGeneratedJobId,
+          title: derivedTitle,
+          description: validatedDesc,
+          city: city.trim(),
+          category,
+          contact: employerName.trim(),
+          phone: validatedPhone,
+          budgetRsd: validatedBudget,
+          isFeatured: packageId === 'istaknuti' || packageId === 'biznis',
+          packageType: packageId,
+          boardType: publishBoardType,
+          verifiedFirm: packageId === 'biznis' ? true : undefined,
+        };
+
+        draftJobForEmail = {
+          id: preGeneratedJobId,
+          authorUid: verifiedFbUser.uid,
+          ownerId: verifiedFbUser.uid,
+          ownerName: employerName.trim(),
+          ownerEmail: trimmedJobEmail,
+          title: derivedTitle,
+          description: validatedDesc,
+          city: city.trim(),
+          category,
+          contact: employerName.trim(),
+          phone: validatedPhone,
+          budgetRsd: validatedBudget,
+          createdAt: nowIso,
+          expiresAt: computeAdExpiresAt(nowIso),
+          offers: [],
+          offersCount: 0,
+          status: 'active',
+          isFeatured: packageId === 'istaknuti' || packageId === 'biznis',
+          packageType: packageId,
+          boardType: publishBoardType,
+          verifiedFirm: packageId === 'biznis' ? true : undefined,
+        };
+      }
+
+      const normalizedReferralCode =
+        isPaidPromoPackage && referralCode.trim() !== ''
+          ? referralCode.trim().toUpperCase()
+          : undefined;
+
+      const promoPayload: Omit<PromoApplication, 'id' | 'createdAt'> = {
+        employerName: employerName.trim(),
+        contact: contact.trim(),
+        city: city.trim(),
+        packageId,
+        packageName: selectedPackage.name,
+        note: note.trim() || undefined,
+        referralCode: normalizedReferralCode,
+        referralApproved: false,
+      };
+
       const promoEmailPromise = submitToWeb3Forms({
         tip_forme: 'Prijava poslodavca za promo paket',
         from_name: employerName.trim(),
@@ -270,7 +347,7 @@ export const PromoPackageModal: React.FC<PromoPackageModalProps> = ({
 
       // Istovremeni upis u Firestore bazu + slanje potvrde na email administratoru i korisniku
       const [submitSettled] = await Promise.allSettled([
-        onSubmitApplication(promoPayload, optionalJob),
+        onSubmitApplication(promoPayload, optionalJob, activeUser),
         promoEmailPromise,
         adEmailPromise,
       ]);
@@ -278,12 +355,33 @@ export const PromoPackageModal: React.FC<PromoPackageModalProps> = ({
       if (submitSettled.status === 'rejected') {
         throw submitSettled.reason;
       }
-    } catch (err) {
+    } catch (err: unknown) {
       setIsSubmitting(false);
+      const firebaseCode =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (
+        firebaseCode === 'auth/popup-closed-by-user' ||
+        firebaseCode === 'auth/cancelled-popup-request'
+      ) {
+        setErrorMsg(
+          'Google prijava je prekinuta. Prijavite se putem Google naloga da biste objavili oglas.'
+        );
+        return;
+      }
+      if (firebaseCode === 'auth/popup-blocked') {
+        const blockedMsg =
+          'Pretraživač je blokirao prozor za Google prijavu. Prijavite se kroz prozor za prijavu.';
+        setErrorMsg(blockedMsg);
+        onOpenAuth(blockedMsg);
+        return;
+      }
       setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Došlo je do greške prilikom slanja prijave u Firestore bazu.'
+        formatFirestoreUserError(
+          err,
+          'Došlo je do greške prilikom slanja prijave u Firestore bazu.'
+        )
       );
       return;
     }
@@ -471,16 +569,16 @@ export const PromoPackageModal: React.FC<PromoPackageModalProps> = ({
               </span>
             </label>
 
-            {!currentUser && publishNow && (
+            {!hasVerifiedFirebaseAuth && publishNow && (
               <div className="mt-2.5 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
                 <span>
-                  Objava oglasa zahteva prijavu. Prijavite se ili se registrujte pre slanja.
+                  Objava oglasa u bazu zahteva Google (Gmail) prijavu — možete se prijaviti odmah ili kliknuti na dugme ispod.
                 </span>
                 <button
                   type="button"
                   onClick={() =>
                     onOpenAuth(
-                      'Prijava je neophodna za kreiranje i objavljivanje oglasa.'
+                      'Prijava putem Google (Gmail) naloga je neophodna za upis oglasa u Firestore bazu.'
                     )
                   }
                   className="font-semibold text-[#14366E] underline hover:text-[#F97316] cursor-pointer"
