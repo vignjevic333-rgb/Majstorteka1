@@ -113,6 +113,12 @@ export type AccountType = 'trazim-pomoc' | 'samostalni-majstor' | 'firma';
 
 export type AuthMethod = 'google' | 'apple' | 'telefon' | 'standard';
 
+export type UserRestrictionStatus =
+  | 'active'
+  | 'posting_blocked'
+  | 'temp_blocked'
+  | 'permanently_blocked';
+
 export interface UserProfile {
   id: string;
   name: string;
@@ -124,9 +130,26 @@ export interface UserProfile {
   pib?: string;
   wantsNotifications: boolean;
   authMethod?: AuthMethod;
+  role?: 'user' | 'admin';
   isPro?: boolean;
   pinCode?: string;
   referralCode?: string;
+  status?: UserRestrictionStatus;
+  blockedUntil?: string;
+  restrictionReason?: string;
+  restrictedAt?: string;
+  createdAt: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  adminEmail: string;
+  adminUid: string;
+  action: string;
+  targetType: 'job' | 'user' | 'system';
+  targetId: string;
+  targetTitle: string;
+  reason?: string;
   createdAt: string;
 }
 

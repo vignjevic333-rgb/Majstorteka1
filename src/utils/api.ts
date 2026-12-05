@@ -491,3 +491,36 @@ export async function saveSettingsAsAdmin(
     body: JSON.stringify(settings),
   });
 }
+
+export async function updateJobOnServer(
+  jobId: string,
+  jobData: Partial<JobPost>
+): Promise<{ job: JobPost; jobs: JobPost[]; updatedAt: string }> {
+  return apiRequest(`/api/jobs/${encodeURIComponent(jobId)}`, {
+    method: 'PUT',
+    body: JSON.stringify(jobData),
+  });
+}
+
+export async function updateJobAsAdmin(
+  jobId: string,
+  jobData: Partial<JobPost>
+): Promise<{ jobs: JobPost[]; updatedAt: string }> {
+  return apiRequest(`/api/admin/jobs/${encodeURIComponent(jobId)}`, {
+    method: 'PUT',
+    tokenMode: 'admin',
+    body: JSON.stringify(jobData),
+  });
+}
+
+export async function updateUserAsAdmin(
+  userId: string,
+  userData: Partial<UserProfile>
+): Promise<{ user: UserProfile; registeredUsers: UserProfile[] }> {
+  return apiRequest(`/api/admin/users/${encodeURIComponent(userId)}`, {
+    method: 'PUT',
+    tokenMode: 'admin',
+    body: JSON.stringify(userData),
+  });
+}
+

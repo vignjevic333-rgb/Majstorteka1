@@ -32,6 +32,7 @@ import type {
   ReferralCode,
   SiteSettings,
   UserProfile,
+  UserRestrictionStatus,
 } from './src/types/poslomat.ts';
 
 dotenv.config();
@@ -959,6 +960,79 @@ async function startServer() {
     });
   });
 
+  // Update existing ad (owner or admin)
+  app.put('/api/jobs/:id', async (req: Request, res: Response) => {
+    const jobId = req.params.id;
+    const targetJob = db.jobs.find((j) => j.id === jobId);
+    if (!targetJob) {
+      res.status(404).json({ error: 'Oglas nije pronađen.' });
+      return;
+    }
+    if (targetJob.isDemo) {
+      res.status(403).json({ error: 'Demo oglas se ne može menjati.' });
+      return;
+    }
+
+    const authCtx = getSessionFromRequest(req);
+    const isAdmin = authCtx?.session.role === 'admin';
+    const isOwner = Boolean(
+      authCtx?.user &&
+        (!targetJob.ownerId ||
+          targetJob.ownerId === authCtx.user.id ||
+          targetJob.authorUid === authCtx.user.id)
+    );
+    if (!isAdmin && !isOwner) {
+      res.status(403).json({ error: 'Samo vlasnik oglasa može da izmeni oglas.' });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown>;
+    const title = typeof body.title === 'string' ? body.title.trim() : targetJob.title;
+    const description = typeof body.description === 'string' ? body.description.trim() : targetJob.description;
+    const city = typeof body.city === 'string' ? body.city.trim() : targetJob.city;
+    const municipality = typeof body.municipality === 'string' ? body.municipality.trim() : targetJob.municipality;
+    const category = body.category || targetJob.category;
+    const subcategory = typeof body.subcategory === 'string' ? body.subcategory.trim() : targetJob.subcategory;
+    const contact = typeof body.contact === 'string' ? body.contact.trim() : targetJob.contact;
+    const phone = typeof body.phone === 'string' ? body.phone.trim() : targetJob.phone;
+    const budgetRsd = body.budgetRsd !== undefined ? Number(body.budgetRsd) : targetJob.budgetRsd;
+    const boardType = body.boardType || targetJob.boardType;
+    const status = body.status || targetJob.status;
+    const images = Array.isArray(body.images) ? body.images : targetJob.images;
+
+    if (description.length < 10 || title.length < 2) {
+      res.status(400).json({ error: 'Naslov (min 2) i opis (min 10 karaktera) su obavezni.' });
+      return;
+    }
+
+    const updatedJob: JobPost = {
+      ...targetJob,
+      title: title.slice(0, 140),
+      description: description.slice(0, 3000),
+      city: city.slice(0, 100),
+      municipality: municipality ? municipality.slice(0, 100) : undefined,
+      category: category as JobPost['category'],
+      subcategory: subcategory ? subcategory.slice(0, 120) : undefined,
+      contact: contact.slice(0, 120),
+      phone: phone ? normalizePhoneToInternational(phone) || phone : undefined,
+      budgetRsd: Number.isFinite(budgetRsd) ? Math.min(100_000_000, Math.round(budgetRsd)) : null,
+      boardType: boardType === 'ponuda' ? 'ponuda' : 'potraznja',
+      status: status === 'active' || status === 'expired' || status === 'paused' ? status : 'active',
+      images: Array.isArray(images) ? images.filter((img): img is string => typeof img === 'string').slice(0, 3) : undefined,
+    };
+
+    db.jobs = db.jobs.map((j) => (j.id === jobId ? updatedJob : j));
+    await persistDatabase();
+    broadcastJobsUpdated();
+
+    const viewerUserId = authCtx?.user?.id;
+    res.json({
+      job: sanitizeJobForPublic(updatedJob, viewerUserId),
+      jobs: db.jobs.map((j) => sanitizeJobForPublic(j, viewerUserId)),
+      updatedAt: db.updatedAt,
+    });
+  });
+
   // Submit offer / inquiry to an active non-demo ad
   app.post('/api/jobs/:id/offers', async (req: Request, res: Response) => {
     const jobId = req.params.id;
@@ -1563,6 +1637,60 @@ async function startServer() {
     }
   );
 
+  app.put(
+    '/api/admin/jobs/:id',
+    requireAdmin,
+    async (req: Request, res: Response) => {
+      const jobId = req.params.id;
+      const targetJob = db.jobs.find((j) => j.id === jobId);
+      if (!targetJob) {
+        res.status(404).json({ error: 'Oglas nije pronađen.' });
+        return;
+      }
+
+      const body = req.body as Record<string, unknown>;
+      const title = typeof body.title === 'string' ? body.title.trim() : targetJob.title;
+      const description = typeof body.description === 'string' ? body.description.trim() : targetJob.description;
+      const city = typeof body.city === 'string' ? body.city.trim() : targetJob.city;
+      const municipality = typeof body.municipality === 'string' ? body.municipality.trim() : targetJob.municipality;
+      const category = body.category || targetJob.category;
+      const subcategory = typeof body.subcategory === 'string' ? body.subcategory.trim() : targetJob.subcategory;
+      const contact = typeof body.contact === 'string' ? body.contact.trim() : targetJob.contact;
+      const phone = typeof body.phone === 'string' ? body.phone.trim() : targetJob.phone;
+      const budgetRsd = body.budgetRsd !== undefined ? Number(body.budgetRsd) : targetJob.budgetRsd;
+      const boardType = body.boardType || targetJob.boardType;
+      const status = body.status || targetJob.status;
+      const isFeatured = body.isFeatured !== undefined ? Boolean(body.isFeatured) : targetJob.isFeatured;
+      const verifiedFirm = body.verifiedFirm !== undefined ? Boolean(body.verifiedFirm) : targetJob.verifiedFirm;
+
+      const updatedJob: JobPost = {
+        ...targetJob,
+        title: title.slice(0, 140),
+        description: description.slice(0, 3000),
+        city: city.slice(0, 100),
+        municipality: municipality ? municipality.slice(0, 100) : undefined,
+        category: category as JobPost['category'],
+        subcategory: subcategory ? subcategory.slice(0, 120) : undefined,
+        contact: contact.slice(0, 120),
+        phone: phone ? normalizePhoneToInternational(phone) || phone : undefined,
+        budgetRsd: Number.isFinite(budgetRsd) ? Math.min(100_000_000, Math.round(budgetRsd)) : null,
+        boardType: boardType === 'ponuda' ? 'ponuda' : 'potraznja',
+        status: status === 'active' || status === 'expired' || status === 'paused' ? status : 'active',
+        isFeatured,
+        verifiedFirm,
+      };
+
+      db.jobs = db.jobs.map((j) => (j.id === jobId ? updatedJob : j));
+      await persistDatabase();
+      broadcastJobsUpdated();
+
+      res.json({
+        jobs: db.jobs,
+        updatedAt: db.updatedAt,
+      });
+    }
+  );
+
   app.patch(
     '/api/admin/jobs/:id/featured',
     requireAdmin,
@@ -1751,6 +1879,60 @@ async function startServer() {
       db.sessions = db.sessions.filter((s) => s.userId !== req.params.id);
       await persistDatabase();
       res.json({ registeredUsers: db.users });
+    }
+  );
+
+  app.put(
+    '/api/admin/users/:id',
+    requireAdmin,
+    async (req: Request, res: Response) => {
+      const target = db.users.find((u) => u.id === req.params.id);
+      if (!target) {
+        res.status(404).json({ error: 'Korisnik nije pronađen.' });
+        return;
+      }
+
+      const body = req.body as Record<string, unknown>;
+      const name = typeof body.name === 'string' ? body.name.trim() : target.name;
+      const email = typeof body.email === 'string' ? body.email.trim() : target.email;
+      const phone = typeof body.phone === 'string' ? body.phone.trim() : target.phone;
+      const city = typeof body.city === 'string' ? body.city.trim() : target.city;
+      const accountTypeRaw = typeof body.accountType === 'string' ? body.accountType.trim() : target.accountType;
+      const companyName = typeof body.companyName === 'string' ? body.companyName.trim() : target.companyName;
+      const pib = typeof body.pib === 'string' ? body.pib.trim() : target.pib;
+      const wantsNotifications = body.wantsNotifications !== undefined ? Boolean(body.wantsNotifications) : target.wantsNotifications;
+      const isPro = body.isPro !== undefined ? Boolean(body.isPro) : target.isPro;
+      const statusRaw = typeof body.status === 'string' ? body.status : target.status;
+      const validStatuses = new Set(['active', 'posting_blocked', 'temp_blocked', 'permanently_blocked']);
+      const status = validStatuses.has(statusRaw || '') ? (statusRaw as UserRestrictionStatus) : target.status;
+      const blockedUntil = typeof body.blockedUntil === 'string' ? body.blockedUntil : target.blockedUntil;
+      const restrictionReason = typeof body.restrictionReason === 'string' ? body.restrictionReason.slice(0, 1000) : target.restrictionReason;
+      const restrictedAt = typeof body.restrictedAt === 'string' ? body.restrictedAt : target.restrictedAt;
+
+      const updatedUser: UserProfile = {
+        ...target,
+        name: name.slice(0, 120),
+        email: email.slice(0, 160),
+        phone: phone.slice(0, 30),
+        city: city.slice(0, 100),
+        accountType: VALID_ACCOUNT_TYPES.has(accountTypeRaw) ? (accountTypeRaw as AccountType) : target.accountType,
+        companyName: companyName ? companyName.slice(0, 140) : undefined,
+        pib: pib ? pib.slice(0, 20) : undefined,
+        wantsNotifications,
+        isPro,
+        status,
+        blockedUntil,
+        restrictionReason,
+        restrictedAt,
+      };
+
+      db.users = db.users.map((u) => (u.id === target.id ? updatedUser : u));
+      await persistDatabase();
+
+      res.json({
+        user: updatedUser,
+        registeredUsers: db.users,
+      });
     }
   );
 

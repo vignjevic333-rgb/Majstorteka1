@@ -208,6 +208,12 @@ service cloud.firestore {
           'authMethod',
           'role',
           'isPro',
+          'pinCode',
+          'referralCode',
+          'status',
+          'blockedUntil',
+          'restrictionReason',
+          'restrictedAt',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -224,7 +230,51 @@ service cloud.firestore {
         data.createdAt is timestamp &&
         data.updatedAt is timestamp &&
         (!('companyName' in data) || (data.companyName is string && data.companyName.size() <= 140)) &&
-        (!('pib' in data) || (data.pib is string && data.pib.size() <= 20));
+        (!('pib' in data) || (data.pib is string && data.pib.size() <= 20)) &&
+        (!('pinCode' in data) || (data.pinCode is string && data.pinCode.size() == 6 && data.pinCode.matches('^[0-9]{6}$'))) &&
+        (!('referralCode' in data) || (data.referralCode is string && data.referralCode.size() <= 40)) &&
+        (!('status' in data) || data.status in ['active', 'posting_blocked', 'temp_blocked', 'permanently_blocked']) &&
+        (!('blockedUntil' in data) || (data.blockedUntil is string && data.blockedUntil.size() <= 40)) &&
+        (!('restrictionReason' in data) || (data.restrictionReason is string && data.restrictionReason.size() <= 1000)) &&
+        (!('restrictedAt' in data) || (data.restrictedAt is string && data.restrictedAt.size() <= 40));
+    }
+
+    function isUserRestrictedFromPosting() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status in ['posting_blocked', 'temp_blocked', 'permanently_blocked'];
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'id',
+          'adminEmail',
+          'adminUid',
+          'action',
+          'targetType',
+          'targetId',
+          'targetTitle',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'adminEmail',
+          'adminUid',
+          'action',
+          'targetType',
+          'targetId',
+          'targetTitle',
+          'reason',
+          'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.adminEmail is string && data.adminEmail.size() >= 3 && data.adminEmail.size() <= 160 &&
+        data.adminUid is string && data.adminUid.size() >= 1 && data.adminUid.size() <= 128 &&
+        data.action is string && data.action.size() >= 2 && data.action.size() <= 120 &&
+        data.targetType in ['job', 'user', 'system'] &&
+        data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
+        data.targetTitle is string && data.targetTitle.size() >= 1 && data.targetTitle.size() <= 160 &&
+        data.createdAt is timestamp &&
+        (!('reason' in data) || (data.reason is string && data.reason.size() <= 1000));
     }
 
     function isValidPromoApplication(data) {
@@ -286,10 +336,12 @@ service cloud.firestore {
         (isSignedIn() && (existing().authorUid == request.auth.uid || isAdmin()))
       );
 
-      allow list: if existing().status == 'active' ||
-        (isSignedIn() && (existing().authorUid == request.auth.uid || isAdmin()));
+      allow list: if (isSignedIn() && isAdmin()) ||
+        existing().status == 'active' ||
+        (isSignedIn() && existing().authorUid == request.auth.uid);
 
       allow create: if isVerifiedUser() &&
+        (!isUserRestrictedFromPosting() || isAdmin()) &&
         isValidId(jobId) &&
         isValidJobAd(incoming()) &&
         'subcategory' in incoming() &&
@@ -359,6 +411,7 @@ service cloud.firestore {
           (isJobOwner(jobId) || existing().authorUid == request.auth.uid || isAdmin());
 
         allow create: if isVerifiedUser() &&
+          (!isUserRestrictedFromPosting() || isAdmin()) &&
           isValidId(jobId) &&
           isValidId(offerId) &&
           isValidOffer(incoming()) &&
@@ -412,6 +465,8 @@ service cloud.firestore {
         incoming().id == userId &&
         incoming().isPro == false &&
         incoming().role == 'user' &&
+        !('pinCode' in incoming()) &&
+        !('referralCode' in incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
@@ -486,6 +541,17 @@ service cloud.firestore {
         isValidId(adminUid) &&
         (request.auth.uid == adminUid || isAdmin());
       allow list, create, update, delete: if false;
+    }
+
+    // Audit Logs (Immutable, Admins only)
+    match /audit_logs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(logId) &&
+        isValidAuditLog(incoming()) &&
+        incoming().id == logId &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
   }
 }

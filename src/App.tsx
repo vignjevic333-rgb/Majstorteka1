@@ -8,6 +8,8 @@ import { firebaseAuth } from './firebase';
 import { ActiveJobsPage } from './components/ActiveJobsPage';
 import { AdminModal } from './components/AdminModal';
 import { AuthModal } from './components/AuthModal';
+import { EditJobModal } from './components/EditJobModal';
+import { MyAdsModal } from './components/MyAdsModal';
 import { ContactPage } from './components/ContactPage';
 import { CoveragePage } from './components/CoveragePage';
 import { FAQPage } from './components/FAQPage';
@@ -28,6 +30,8 @@ import {
 } from './data/initialData';
 import {
   AccountType,
+  AdStatus,
+  AuditLogEntry,
   AuthMethod,
   CategoryId,
   computeAdExpiresAt,
@@ -41,6 +45,7 @@ import {
   ReferralCode,
   SiteSettings,
   UserProfile,
+  UserRestrictionStatus,
 } from './types/poslomat';
 import {
   acceptOfferOnServer,
@@ -65,13 +70,18 @@ import {
   submitPromoApplicationOnServer,
   syncSessionOnServer,
   toggleFeaturedJobAsAdmin,
+  updateJobAsAdmin,
+  updateJobOnServer,
 } from './utils/api';
 import {
   acceptOfferInFirestore,
   buildFallbackUserProfileFromFirebase,
+  checkUserPostingEligibility,
+  createAuditLogInFirestore,
   createJobInFirestore,
   createPromoApplicationInFirestore,
   deleteJobInFirestore,
+  deleteJobWithStorageCleanup,
   deleteOfferInFirestore,
   fetchActiveJobsFromFirestore,
   fetchOffersForJobFromFirestore,
@@ -84,9 +94,12 @@ import {
   saveSiteSettingsInFirestore,
   submitOfferInFirestore,
   subscribeToActiveJobs,
+  subscribeToAuditLogs,
   subscribeToOwnerJobs,
   subscribeToSiteSettings,
   toggleFeaturedJobInFirestore,
+  updateJobInFirestore,
+  updateUserRestrictionInFirestore,
 } from './utils/firestoreJobs';
 import { sendAdExpiryReminderEmail } from './utils/web3forms';
 
@@ -118,7 +131,7 @@ function normalizeUserRecord(raw: LegacyStoredUser | null): UserProfile | null {
     raw.accountType === 'firma'
   ) {
     mappedAccountType = raw.accountType;
-  } else if (raw.role === 'nudim-usluge') {
+  } else if (String(raw.role) === 'nudim-usluge') {
     mappedAccountType = 'samostalni-majstor';
   }
 
@@ -293,6 +306,8 @@ export default function App() {
   const [offersAccessNotice, setOffersAccessNotice] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalNotice, setAuthModalNotice] = useState<string | null>(null);
+  const [myAdsModalOpen, setMyAdsModalOpen] = useState(false);
+  const [editingJob, setEditingJob] = useState<JobPost | null>(null);
   const [selectedPromoPackageId, setSelectedPromoPackageId] =
     useState<PackageId | null>(null);
   const [lightboxState, setLightboxState] = useState<{
@@ -300,6 +315,7 @@ export default function App() {
     index: number;
     title?: string;
   } | null>(null);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
 
   // Firebase Auth tracking
   const [firebaseAuthReady, setFirebaseAuthReady] = useState(false);
@@ -654,6 +670,15 @@ export default function App() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
+
+  // Real-time Firestore audit log synchronization for administrator panel
+  useEffect(() => {
+    if (!adminAuthenticated && !isFirebaseAdminUser()) return;
+    const unsubscribe = subscribeToAuditLogs((logs) => {
+      setAuditLogs(logs);
+    });
+    return unsubscribe;
+  }, [adminAuthenticated]);
 
   const resolveJobOwnerEmail = useCallback((job: JobPost): string | undefined => {
     if (job.ownerEmail) return job.ownerEmail;
@@ -1173,6 +1198,15 @@ export default function App() {
         return null;
       }
 
+      const eligibility = checkUserPostingEligibility(effectiveAuthor);
+      if (!eligibility.allowed) {
+        showToast(
+          eligibility.reason ||
+            'Objavljivanje oglasa je onemogućeno za vaš nalog odlukom administratora.'
+        );
+        return null;
+      }
+
       const targetBoard: JobBoardType = jobData.boardType || 'potraznja';
       const createdJob = await createJobInFirestore(
         {
@@ -1292,6 +1326,20 @@ export default function App() {
           openAuthWithNotice(msg);
           throw new Error(msg);
         }
+
+        if (currentUserRef.current) {
+          const eligibility = checkUserPostingEligibility(currentUserRef.current);
+          if (!eligibility.allowed) {
+            showToast(
+              eligibility.reason ||
+                'Slanje ponuda je onemogućeno za vaš nalog odlukom administratora.'
+            );
+            throw new Error(
+              eligibility.reason || 'Slanje ponuda je privremeno onemogućeno.'
+            );
+          }
+        }
+
         const newOffer = await submitOfferInFirestore(jobId, offerData);
         const existingOffers = offersCacheRef.current.get(jobId) || [];
         offersCacheRef.current.set(jobId, [newOffer, ...existingOffers]);
@@ -1356,7 +1404,7 @@ export default function App() {
       try {
         const targetJob = jobsRef.current.find((j) => j.id === jobId);
         if (targetJob?.authorUid) {
-          await deleteJobInFirestore(jobId);
+          await deleteJobWithStorageCleanup(jobId, targetJob.images);
           firestoreActiveJobsRef.current = firestoreActiveJobsRef.current.filter(
             (j) => j.id !== jobId
           );
@@ -1369,13 +1417,183 @@ export default function App() {
           legacyJobsRef.current = res.jobs;
           mergeAllJobs();
         }
+
+        // If performed by administrator, log to immutable audit log
+        if (adminAuthenticated || isFirebaseAdminUser()) {
+          const adminEmail =
+            firebaseAuth.currentUser?.email || 'vignjevic333@gmail.com';
+          const adminUid = firebaseAuth.currentUser?.uid || 'admin-system';
+          void createAuditLogInFirestore({
+            adminEmail,
+            adminUid,
+            action: 'delete_job',
+            targetType: 'job',
+            targetId: jobId,
+            targetTitle: targetJob?.title || 'Oglas',
+            reason: targetJob?.ownerEmail
+              ? `Uklanjanje oglasa korisnika ${targetJob.ownerEmail}`
+              : 'Uklanjanje oglasa iz baze',
+          }).catch(() => {});
+        }
+
         setJobsRefreshVersion((v) => v + 1);
         showToast('Oglas je uklonjen iz baze podataka.');
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Brisanje nije uspelo.');
       }
     },
+    [adminAuthenticated, mergeAllJobs, showToast]
+  );
+
+  const handleToggleJobStatus = useCallback(
+    async (jobId: string, nextStatus: AdStatus, reason?: string) => {
+      try {
+        const targetJob = jobsRef.current.find((j) => j.id === jobId);
+        if (targetJob?.authorUid) {
+          await updateJobInFirestore(jobId, { status: nextStatus });
+          firestoreActiveJobsRef.current = firestoreActiveJobsRef.current.map(
+            (j) => (j.id === jobId ? { ...j, status: nextStatus } : j)
+          );
+          firestoreOwnerJobsRef.current = firestoreOwnerJobsRef.current.map(
+            (j) => (j.id === jobId ? { ...j, status: nextStatus } : j)
+          );
+          mergeAllJobs();
+        } else {
+          const res = await updateJobAsAdmin(jobId, { status: nextStatus });
+          legacyJobsRef.current = res.jobs;
+          mergeAllJobs();
+        }
+
+        const adminEmail =
+          firebaseAuth.currentUser?.email || 'vignjevic333@gmail.com';
+        const adminUid = firebaseAuth.currentUser?.uid || 'admin-system';
+        void createAuditLogInFirestore({
+          adminEmail,
+          adminUid,
+          action: nextStatus === 'active' ? 'activate_job' : 'deactivate_job',
+          targetType: 'job',
+          targetId: jobId,
+          targetTitle: targetJob?.title || 'Oglas',
+          reason:
+            reason ||
+            (nextStatus === 'active'
+              ? 'Ponovna aktivacija oglasa'
+              : 'Deaktivacija oglasa od strane administratora'),
+        }).catch(() => {});
+
+        setJobsRefreshVersion((v) => v + 1);
+        showToast(
+          nextStatus === 'active'
+            ? 'Oglas je ponovo aktiviran.'
+            : 'Oglas je deaktiviran i sakriven sa javne liste.'
+        );
+      } catch (err) {
+        showToast(
+          err instanceof Error
+            ? err.message
+            : 'Izmena statusa oglasa nije uspela.'
+        );
+      }
+    },
     [mergeAllJobs, showToast]
+  );
+
+  const handleUpdateUserRestriction = useCallback(
+    async (
+      userId: string,
+      restriction: {
+        status: UserRestrictionStatus;
+        blockedUntil?: string;
+        restrictionReason?: string;
+      }
+    ) => {
+      try {
+        const targetUser = registeredUsersRef.current.find(
+          (u) => u.id === userId
+        );
+        await updateUserRestrictionInFirestore(userId, restriction);
+
+        setRegisteredUsers((prev) =>
+          prev.map((u) => (u.id === userId ? { ...u, ...restriction } : u))
+        );
+        if (currentUserRef.current?.id === userId) {
+          setCurrentUser((prev) => (prev ? { ...prev, ...restriction } : null));
+        }
+
+        const adminEmail =
+          firebaseAuth.currentUser?.email || 'vignjevic333@gmail.com';
+        const adminUid = firebaseAuth.currentUser?.uid || 'admin-system';
+        const actionMap: Record<UserRestrictionStatus, string> = {
+          active: 'restore_user',
+          posting_blocked: 'block_posting',
+          temp_blocked: 'temp_block_user',
+          permanently_blocked: 'permanent_block_user',
+        };
+
+        const detailSuffix = restriction.blockedUntil
+          ? ` (do ${restriction.blockedUntil})`
+          : '';
+        const combinedReason =
+          (restriction.restrictionReason ||
+            'Ažuriranje bezbednosnih restrikcija korisnika') + detailSuffix;
+
+        void createAuditLogInFirestore({
+          adminEmail,
+          adminUid,
+          action: actionMap[restriction.status] || 'block_posting',
+          targetType: 'user',
+          targetId: userId,
+          targetTitle: targetUser?.name || 'Korisnik',
+          reason: combinedReason,
+        }).catch(() => {});
+
+        showToast('Status i nivo ograničenja korisnika su uspešno ažurirani.');
+      } catch (err) {
+        showToast(
+          err instanceof Error
+            ? err.message
+            : 'Ažuriranje ograničenja korisnika nije uspelo.'
+        );
+        throw err;
+      }
+    },
+    [showToast]
+  );
+
+  const handleEditJob = useCallback((job: JobPost) => {
+    setEditingJob(job);
+  }, []);
+
+  const handleSaveEditedJob = useCallback(
+    async (updatedFields: Partial<JobPost>) => {
+      if (!editingJob) return;
+      try {
+        if (editingJob.authorUid || firebaseAuth.currentUser) {
+          await updateJobInFirestore(editingJob.id, updatedFields);
+        } else {
+          await updateJobOnServer(editingJob.id, updatedFields);
+        }
+        jobsRef.current = jobsRef.current.map((j) =>
+          j.id === editingJob.id ? { ...j, ...updatedFields } : j
+        );
+        firestoreActiveJobsRef.current = firestoreActiveJobsRef.current.map((j) =>
+          j.id === editingJob.id ? { ...j, ...updatedFields } : j
+        );
+        firestoreOwnerJobsRef.current = firestoreOwnerJobsRef.current.map((j) =>
+          j.id === editingJob.id ? { ...j, ...updatedFields } : j
+        );
+        mergeAllJobs();
+        setJobsRefreshVersion((v) => v + 1);
+        showToast('Oglas je uspešno izmenjen i sačuvan u bazi.');
+        setEditingJob(null);
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Izmena oglasa nije uspela.'
+        );
+        throw err;
+      }
+    },
+    [editingJob, mergeAllJobs, showToast]
   );
 
   const handleClearDemoJobs = useCallback(async () => {
@@ -1470,6 +1688,15 @@ export default function App() {
 
       let createdJob: JobPost | null = null;
       if (optionalJob && effectiveAuthor) {
+        const eligibility = checkUserPostingEligibility(effectiveAuthor);
+        if (!eligibility.allowed) {
+          showToast(
+            eligibility.reason ||
+              'Objavljivanje oglasa je onemogućeno za vaš nalog odlukom administratora.'
+          );
+          return null;
+        }
+
         createdJob = await createJobInFirestore(
           {
             ...optionalJob,
@@ -1711,12 +1938,27 @@ export default function App() {
   const activeViewOffersJob =
     safeJobs.find((j) => j.id === viewOffersJobId) || null;
 
+  const myAds = currentUser
+    ? safeJobs.filter(
+        (j) =>
+          !j.isDemo &&
+          (j.authorUid === currentUser.id ||
+            j.ownerId === currentUser.id ||
+            (firebaseUid && j.authorUid === firebaseUid) ||
+            (currentUser.email &&
+              j.ownerEmail?.toLowerCase() === currentUser.email.toLowerCase()))
+      )
+    : [];
+  const userAdsCount = myAds.length;
+
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-hidden flex flex-col bg-[#F7F9FC] text-slate-900">
       <Navbar
         activePage={activePage}
         onSecretLogoClick={handleSecretLogoClick}
         onOpenAuth={() => openAuthWithNotice()}
+        onOpenMyAds={() => setMyAdsModalOpen(true)}
+        userAdCount={userAdsCount}
         onPublishFocus={() => handlePublishFocus()}
         onNavigateSection={handleNavigateSection}
         onOpenCoverage={handleOpenCoverage}
@@ -1882,26 +2124,16 @@ export default function App() {
         <AuthModal
           currentUser={currentUser}
           isFirebaseVerified={Boolean(firebaseUid)}
-          userJobs={
-            currentUser
-              ? safeJobs.filter(
-                  (j) =>
-                    !j.isDemo &&
-                    (j.authorUid === currentUser.id ||
-                      j.ownerId === currentUser.id ||
-                      (firebaseUid && j.authorUid === firebaseUid) ||
-                      (currentUser.email &&
-                        j.ownerEmail?.toLowerCase() ===
-                          currentUser.email.toLowerCase()))
-                )
-              : []
-          }
+          userJobs={myAds}
           noticeMessage={authModalNotice}
           onClose={() => {
             setAuthModalOpen(false);
             setAuthModalNotice(null);
           }}
+          onOpenMyAds={() => setMyAdsModalOpen(true)}
           onRenewJob={(jobId) => handleRenewJob(jobId)}
+          onEditJob={(job) => handleEditJob(job)}
+          onDeleteJob={(jobId) => handleDeleteJob(jobId)}
           onRegisterUser={(data) => {
             setAuthModalNotice(null);
             return handleRegisterUser(data);
@@ -1961,6 +2193,10 @@ export default function App() {
           referralCodes={referralCodes}
           registeredUsers={registeredUsers}
           settings={siteSettings}
+          auditLogs={auditLogs}
+          currentAdminEmail={
+            firebaseAuth.currentUser?.email || 'vignjevic333@gmail.com'
+          }
           onAuthenticate={() => {
             void handleAdminAuthenticated();
           }}
@@ -1970,6 +2206,9 @@ export default function App() {
           onToggleFeaturedJob={handleToggleFeaturedJob}
           onTriggerExpiryReminder={handleTriggerExpiryReminder}
           onRenewJob={(jobId) => handleRenewJob(jobId)}
+          onEditJob={(job) => handleEditJob(job)}
+          onToggleJobStatus={handleToggleJobStatus}
+          onUpdateUserRestriction={handleUpdateUserRestriction}
           onDeleteOffer={handleDeleteOffer}
           onDeletePromoApplication={handleDeletePromoApplication}
           onGenerateReferralCode={handleGenerateReferralCode}
@@ -1995,6 +2234,33 @@ export default function App() {
           }}
         />
       )}
+
+      {myAdsModalOpen && currentUser && (
+        <MyAdsModal
+          user={currentUser}
+          ads={myAds}
+          onClose={() => setMyAdsModalOpen(false)}
+          onEditJob={(job) => {
+            setMyAdsModalOpen(false);
+            handleEditJob(job);
+          }}
+          onDeleteJob={handleDeleteJob}
+          onRenewJob={(jobId) => handleRenewJob(jobId)}
+          onPublishNew={() => {
+            setMyAdsModalOpen(false);
+            handlePublishFocus();
+          }}
+        />
+      )}
+
+      {editingJob && (
+        <EditJobModal
+          job={editingJob}
+          onClose={() => setEditingJob(null)}
+          onSave={handleSaveEditedJob}
+        />
+      )}
+
       {lightboxState && (
         <ImageLightboxModal
           images={lightboxState.images}

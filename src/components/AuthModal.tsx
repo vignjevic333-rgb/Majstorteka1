@@ -50,7 +50,10 @@ interface AuthModalProps {
   userJobs?: JobPost[];
   noticeMessage?: string | null;
   onClose: () => void;
+  onOpenMyAds?: () => void;
   onRenewJob?: (jobId: string) => void;
+  onEditJob?: (job: JobPost) => void;
+  onDeleteJob?: (jobId: string) => void;
   onRegisterUser: (data: {
     name: string;
     email: string;
@@ -97,7 +100,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   userJobs = [],
   noticeMessage,
   onClose,
+  onOpenMyAds,
   onRenewJob,
+  onEditJob,
+  onDeleteJob,
   onRegisterUser,
   onExistingLogin,
   onGoogleAuthSuccess,
@@ -604,17 +610,42 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </div>
         )}
 
-        {currentUser && userJobs.length > 0 && (
-          <div className="px-6 py-3 bg-blue-50/60 border-b border-slate-200 space-y-2">
-            <div className="flex items-center justify-between gap-2 text-xs">
+        {currentUser && (
+          <div className="px-6 py-2.5 bg-blue-50/70 border-b border-slate-200 flex items-center justify-between gap-3 text-xs">
+            <div>
               <span className="font-bold text-[#14366E]">
                 Moji objavljeni oglasi ({userJobs.length})
+              </span>
+              <p className="text-[11px] text-slate-500">
+                Pregled, izmena i brisanje sopstvenih oglasa
+              </p>
+            </div>
+            {onOpenMyAds && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenMyAds();
+                }}
+                className="px-3 py-1.5 bg-[#14366E] hover:bg-[#0f2a56] text-white font-semibold text-xs rounded-lg shadow-sm transition-colors cursor-pointer shrink-0"
+              >
+                Otvori sekciju &rarr;
+              </button>
+            )}
+          </div>
+        )}
+
+        {currentUser && userJobs.length > 0 && (
+          <div className="px-6 py-3 bg-white border-b border-slate-200 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-slate-700">
+                Brzi pregled
               </span>
               <span className="text-[11px] text-slate-500">
                 Mejl obaveštenja aktivna
               </span>
             </div>
-            <div className="space-y-1.5 max-h-32 overflow-y-auto pr-1">
+            <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
               {userJobs.map((job) => {
                 const daysLeft = getAdRemainingDays(job);
                 const isSoon =
@@ -643,20 +674,40 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         )}
                       </p>
                     </div>
-                    {onRenewJob && (
-                      <button
-                        type="button"
-                        onClick={() => onRenewJob(job.id)}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors shrink-0 cursor-pointer ${
-                          isSoon
-                            ? 'bg-[#F97316] hover:bg-[#EA580C] text-white'
-                            : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                        }`}
-                      >
-                        <RefreshCw className="w-3 h-3" aria-hidden="true" />
-                        <span>Obnovi besplatno</span>
-                      </button>
-                    )}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {onEditJob && (
+                        <button
+                          type="button"
+                          onClick={() => onEditJob(job)}
+                          className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md font-semibold text-[11px] transition-colors cursor-pointer"
+                        >
+                          Izmeni
+                        </button>
+                      )}
+                      {onDeleteJob && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteJob(job.id)}
+                          className="px-2 py-1 bg-red-50 hover:bg-red-100 text-red-700 rounded-md font-semibold text-[11px] transition-colors cursor-pointer"
+                        >
+                          Obriši
+                        </button>
+                      )}
+                      {onRenewJob && (
+                        <button
+                          type="button"
+                          onClick={() => onRenewJob(job.id)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                            isSoon
+                              ? 'bg-[#F97316] hover:bg-[#EA580C] text-white'
+                              : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                          }`}
+                        >
+                          <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                          <span>Obnovi</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}

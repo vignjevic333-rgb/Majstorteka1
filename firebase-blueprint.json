@@ -299,6 +299,38 @@
         "isPro": {
           "type": "boolean"
         },
+        "pinCode": {
+          "type": "string",
+          "description": "Sigurnosni 6-cifreni PIN kod za PRO pristup (dodeljuje isključivo administrator).",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[0-9]{6}$"
+        },
+        "referralCode": {
+          "type": "string",
+          "description": "Kod za preporuku dodeljen PRO korisniku.",
+          "maxLength": 40
+        },
+        "status": {
+          "type": "string",
+          "description": "Status korisničkog naloga sa 3 nivoa ograničenja.",
+          "enum": ["active", "posting_blocked", "temp_blocked", "permanently_blocked"]
+        },
+        "blockedUntil": {
+          "type": "string",
+          "description": "ISO datum i vreme isteka privremene blokade.",
+          "maxLength": 40
+        },
+        "restrictionReason": {
+          "type": "string",
+          "description": "Razlog ograničenja ili blokade unet od strane administratora.",
+          "maxLength": 1000
+        },
+        "restrictedAt": {
+          "type": "string",
+          "description": "ISO datum postavljanja ograničenja.",
+          "maxLength": 40
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -321,6 +353,66 @@
         "isPro",
         "createdAt",
         "updatedAt"
+      ]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Evidencija administratorskih akcija nad oglasima i korisnicima.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "adminEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "adminUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "action": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "targetType": {
+          "type": "string",
+          "enum": ["job", "user", "system"]
+        },
+        "targetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "targetTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "adminEmail",
+        "adminUid",
+        "action",
+        "targetType",
+        "targetId",
+        "targetTitle",
+        "createdAt"
       ]
     },
     "PromoApplicationRecord": {
@@ -434,6 +526,10 @@
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/SiteSettingsDoc" },
       "description": "Javna podešavanja početne stranice (settings/site)."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Evidencija administratorskih akcija (samo za administratore)."
     }
   }
 }
