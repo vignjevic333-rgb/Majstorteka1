@@ -144,16 +144,16 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
     const trimmedContact = contact.trim();
     const normalizedPhone = normalizePhoneToInternational(phone);
 
-    if (trimmedDesc.length < 10) {
-      setErrorMsg('Molimo opišite ukratko kakva pomoć vam je potrebna (najmanje 10 karaktera).');
+    if (trimmedDesc.length < 10 || trimmedDesc.length > 3000) {
+      setErrorMsg('Opis posla mora imati između 10 i 3000 karaktera.');
       return;
     }
-    if (!trimmedCity) {
-      setErrorMsg('Unesite grad ili mesto gde je potrebna pomoć.');
+    if (trimmedCity.length < 2 || trimmedCity.length > 100) {
+      setErrorMsg('Unesite grad ili mesto gde je potrebna pomoć (najmanje 2 slova).');
       return;
     }
-    if (!trimmedContact) {
-      setErrorMsg('Unesite vaše ime ili naziv firme kako bi ponuđači znali kome se javljaju.');
+    if (trimmedContact.length < 2 || trimmedContact.length > 120) {
+      setErrorMsg('Unesite vaše ime ili naziv firme (najmanje 2 karaktera) kako bi ponuđači znali kome se javljaju.');
       return;
     }
     if (!normalizedPhone) {
@@ -164,7 +164,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
     let parsedBudget: number | null = null;
     if (budgetInput.trim() !== '') {
       const numeric = Number(budgetInput.replace(/\D/g, ''));
-      if (Number.isNaN(numeric) || numeric <= 0) {
+      if (Number.isNaN(numeric) || numeric <= 0 || numeric > 100000000) {
         setErrorMsg('Okvirni budžet mora biti pozitivan iznos u dinarima (RSD).');
         return;
       }

@@ -9,6 +9,8 @@ import {
 
 interface ViewOffersModalProps {
   job: JobPost;
+  isLoadingOffers?: boolean;
+  offersAccessNotice?: string | null;
   onClose: () => void;
   onAcceptOffer: (jobId: string, offerId: string) => void;
   onSwitchToSendOffer: (job: JobPost) => void;
@@ -16,11 +18,16 @@ interface ViewOffersModalProps {
 
 export const ViewOffersModal: React.FC<ViewOffersModalProps> = ({
   job,
+  isLoadingOffers = false,
+  offersAccessNotice = null,
   onClose,
   onAcceptOffer,
   onSwitchToSendOffer,
 }) => {
   const isDemo = Boolean(job.isDemo);
+  const totalCount = isDemo
+    ? job.offers.length
+    : Math.max(job.offersCount ?? 0, job.offers.length);
 
   return (
     <div
@@ -33,7 +40,7 @@ export const ViewOffersModal: React.FC<ViewOffersModalProps> = ({
         <div className="px-6 py-4 bg-[#14366E] text-white flex items-center justify-between gap-4">
           <div>
             <h2 id="view-offers-title" className="font-display text-lg font-bold">
-              Pristigle ponude ({job.offers.length})
+              Pristigle ponude ({totalCount})
             </h2>
             <p className="text-xs text-slate-200 mt-0.5 line-clamp-1">
               {job.title} · {job.city}
@@ -62,15 +69,32 @@ export const ViewOffersModal: React.FC<ViewOffersModalProps> = ({
             </div>
           )}
 
-          {job.offers.length === 0 ? (
+          {!isDemo && offersAccessNotice && (
+            <div className="flex items-start gap-2.5 bg-blue-50 border border-blue-200 text-[#14366E] rounded-xl px-4 py-3 text-xs sm:text-sm">
+              <Lock className="w-4 h-4 text-[#14366E] mt-0.5 shrink-0" aria-hidden="true" />
+              <span>{offersAccessNotice}</span>
+            </div>
+          )}
+
+          {isLoadingOffers ? (
+            <div className="text-center py-8 bg-slate-50 border border-slate-200 rounded-xl px-4">
+              <p className="text-sm font-medium text-slate-600">
+                Učitavanje ponuda iz baze podataka...
+              </p>
+            </div>
+          ) : job.offers.length === 0 ? (
             <div className="text-center py-8 bg-slate-50 border border-slate-200 rounded-xl px-4">
               <p className="font-display text-base font-semibold text-slate-900">
-                Još uvek nema ponuda za ovaj oglas
+                {totalCount > 0
+                  ? `Oglas ima ukupno ${totalCount} pristiglih ponuda`
+                  : 'Još uvek nema ponuda za ovaj oglas'}
               </p>
               <p className="text-sm text-slate-600 mt-1">
                 {isDemo
                   ? 'Prijave na ovaj demonstracioni primer su zaključane.'
-                  : 'Budi prvi koji će poslati svoju ponudu i predložiti cenu u dinarima.'}
+                  : totalCount > 0
+                    ? 'Detalje ponuda može videti autor oglasa ili možete poslati svoju ponudu.'
+                    : 'Budi prvi koji će poslati svoju ponudu i predložiti cenu u dinarima.'}
               </p>
               {!isDemo && (
                 <button

@@ -1,0 +1,486 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core helper primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email == 'vignjevic333@gmail.com' && request.auth.token.email_verified == true)
+      );
+    }
+
+    function isValidCategory(cat) {
+      return cat in [
+        'celicne-konstrukcije',
+        'limari-krovopokrivaci',
+        'beton-zidari',
+        'fasaderi-izolacija',
+        'moleri-gipsari',
+        'keramicari-podopolagaci',
+        'vodoinstalateri-grejanje',
+        'elektricari-klime',
+        'stolari-namestaj',
+        'uredjenje-doma',
+        'sitne-popravke',
+        'slep-prevoz',
+        'selidbe-fizicki-poslovi',
+        'dvoriste-imanje',
+        'ciscenje-pranje',
+        'kucni-ljubimci',
+        'nabavka-pomoc-ostalo',
+        'ostali-poslovi'
+      ];
+    }
+
+    function isValidImagesArray(imgs) {
+      return imgs is list &&
+        imgs.size() <= 3 &&
+        (imgs.size() == 0 || (imgs[0] is string && imgs[0].size() <= 300000)) &&
+        (imgs.size() <= 1 || (imgs[1] is string && imgs[1].size() <= 300000)) &&
+        (imgs.size() <= 2 || (imgs[2] is string && imgs[2].size() <= 300000));
+    }
+
+    function isValidJobAd(data) {
+      return data.keys().hasAll([
+          'id',
+          'authorUid',
+          'title',
+          'description',
+          'city',
+          'category',
+          'contact',
+          'phone',
+          'boardType',
+          'status',
+          'offersCount',
+          'createdAt',
+          'updatedAt',
+          'expiresAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'authorUid',
+          'title',
+          'description',
+          'city',
+          'municipality',
+          'category',
+          'contact',
+          'phone',
+          'budgetRsd',
+          'boardType',
+          'status',
+          'offersCount',
+          'lastOfferId',
+          'isFeatured',
+          'packageType',
+          'verifiedFirm',
+          'ownerName',
+          'images',
+          'createdAt',
+          'updatedAt',
+          'expiresAt',
+          'renewedAt',
+          'expiryReminderSentAt'
+        ]) &&
+        data.id is string && data.id.size() >= 3 && data.id.size() <= 80 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
+        data.description is string && data.description.size() >= 10 && data.description.size() <= 3000 &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 100 &&
+        isValidCategory(data.category) &&
+        data.contact is string && data.contact.size() >= 2 && data.contact.size() <= 120 &&
+        data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 24 && data.phone.matches('^\\+[0-9]{8,15}$') &&
+        data.boardType in ['potraznja', 'ponuda'] &&
+        data.status in ['active', 'expired', 'paused'] &&
+        data.offersCount is int && data.offersCount >= 0 && data.offersCount <= 10000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.expiresAt is string && data.expiresAt.size() >= 10 && data.expiresAt.size() <= 40 &&
+        (!('municipality' in data) || (data.municipality is string && data.municipality.size() <= 100)) &&
+        (!('budgetRsd' in data) || data.budgetRsd == null || (data.budgetRsd is number && data.budgetRsd >= 0 && data.budgetRsd <= 100000000)) &&
+        (!('lastOfferId' in data) || isValidId(data.lastOfferId)) &&
+        (!('isFeatured' in data) || data.isFeatured is bool) &&
+        (!('packageType' in data) || data.packageType in ['start', 'istaknuti', 'biznis']) &&
+        (!('verifiedFirm' in data) || data.verifiedFirm is bool) &&
+        (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 120)) &&
+        (!('images' in data) || isValidImagesArray(data.images)) &&
+        (!('renewedAt' in data) || (data.renewedAt is string && data.renewedAt.size() <= 40)) &&
+        (!('expiryReminderSentAt' in data) || (data.expiryReminderSentAt is string && data.expiryReminderSentAt.size() <= 40));
+    }
+
+    function isJobOwner(jobId) {
+      return isSignedIn() && get(/databases/$(database)/documents/jobs/$(jobId)).data.authorUid == request.auth.uid;
+    }
+
+    function isValidOffer(data) {
+      return data.keys().hasAll([
+          'id',
+          'jobId',
+          'authorUid',
+          'bidderName',
+          'providerType',
+          'priceRsd',
+          'message',
+          'phone',
+          'accepted',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'jobId',
+          'authorUid',
+          'bidderName',
+          'providerType',
+          'priceRsd',
+          'message',
+          'phone',
+          'accepted',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.jobId) &&
+        data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+        data.bidderName is string && data.bidderName.size() >= 2 && data.bidderName.size() <= 120 &&
+        data.providerType in ['majstor', 'fizicko-lice'] &&
+        data.priceRsd is number && data.priceRsd > 0 && data.priceRsd <= 100000000 &&
+        data.message is string && data.message.size() >= 5 && data.message.size() <= 2000 &&
+        data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 24 &&
+        data.accepted is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserAccount(data) {
+      return data.keys().hasAll([
+          'id',
+          'name',
+          'email',
+          'phone',
+          'city',
+          'accountType',
+          'wantsNotifications',
+          'authMethod',
+          'role',
+          'isPro',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'name',
+          'email',
+          'phone',
+          'city',
+          'accountType',
+          'companyName',
+          'pib',
+          'wantsNotifications',
+          'authMethod',
+          'role',
+          'isPro',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 30 &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 100 &&
+        data.accountType in ['trazim-pomoc', 'samostalni-majstor', 'firma'] &&
+        data.wantsNotifications is bool &&
+        data.authMethod in ['google', 'apple', 'telefon', 'standard'] &&
+        data.role in ['user', 'admin'] &&
+        data.isPro is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        (!('companyName' in data) || (data.companyName is string && data.companyName.size() <= 140)) &&
+        (!('pib' in data) || (data.pib is string && data.pib.size() <= 20));
+    }
+
+    function isValidPromoApplication(data) {
+      return data.keys().hasAll([
+          'id',
+          'authorUid',
+          'employerName',
+          'contact',
+          'city',
+          'packageId',
+          'packageName',
+          'referralApproved',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'authorUid',
+          'employerName',
+          'contact',
+          'city',
+          'packageId',
+          'packageName',
+          'note',
+          'referralCode',
+          'referralApproved',
+          'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+        data.employerName is string && data.employerName.size() >= 2 && data.employerName.size() <= 120 &&
+        data.contact is string && data.contact.size() >= 4 && data.contact.size() <= 120 &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 100 &&
+        data.packageId in ['start', 'istaknuti', 'biznis'] &&
+        data.packageName is string && data.packageName.size() >= 2 && data.packageName.size() <= 80 &&
+        data.referralApproved is bool &&
+        data.createdAt is timestamp &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 1000)) &&
+        (!('referralCode' in data) || (data.referralCode is string && data.referralCode.size() <= 40));
+    }
+
+    function isValidSiteSettings(data) {
+      return data.keys().hasAll(['heroTitle', 'heroSubtitle', 'updatedAt']) &&
+        data.keys().hasOnly(['heroTitle', 'heroSubtitle', 'updatedAt']) &&
+        data.heroTitle is string && data.heroTitle.size() >= 5 && data.heroTitle.size() <= 260 &&
+        data.heroSubtitle is string && data.heroSubtitle.size() >= 10 && data.heroSubtitle.size() <= 600 &&
+        data.updatedAt is timestamp;
+    }
+
+    // Connection test helper document
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, create, update, delete: if false;
+    }
+
+    // Public/Live Job Ads
+    match /jobs/{jobId} {
+      allow get: if isValidId(jobId) && (
+        existing().status == 'active' ||
+        (isSignedIn() && (existing().authorUid == request.auth.uid || isAdmin()))
+      );
+
+      allow list: if existing().status == 'active' ||
+        (isSignedIn() && (existing().authorUid == request.auth.uid || isAdmin()));
+
+      allow create: if isVerifiedUser() &&
+        isValidId(jobId) &&
+        isValidJobAd(incoming()) &&
+        incoming().id == jobId &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().status == 'active' &&
+        incoming().offersCount == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (!('isFeatured' in incoming()) || incoming().isFeatured == false || isAdmin()) &&
+        (!('verifiedFirm' in incoming()) || incoming().verifiedFirm == false || isAdmin());
+
+      allow update: if isVerifiedUser() &&
+        isValidId(jobId) &&
+        isValidJobAd(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          // Tier 1: Owner edits/renews ad or marks reminder sent
+          (
+            existing().authorUid == request.auth.uid &&
+            (existing().status != 'expired' || incoming().status == 'active') &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'description',
+              'city',
+              'municipality',
+              'category',
+              'contact',
+              'phone',
+              'budgetRsd',
+              'status',
+              'expiresAt',
+              'renewedAt',
+              'expiryReminderSentAt',
+              'images',
+              'updatedAt'
+            ])
+          ) ||
+          // Tier 2: Verified user submits offer in atomic batch with subcollection offer
+          (
+            existing().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['offersCount', 'lastOfferId', 'updatedAt']) &&
+            incoming().offersCount == existing().offersCount + 1 &&
+            isValidId(incoming().lastOfferId) &&
+            existsAfter(/databases/$(database)/documents/jobs/$(jobId)/offers/$(incoming().lastOfferId))
+          )
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(jobId) &&
+        (existing().authorUid == request.auth.uid || isAdmin());
+
+      // Subcollection: Offers for a specific ad
+      match /offers/{offerId} {
+        allow get: if isVerifiedUser() &&
+          isValidId(jobId) &&
+          isValidId(offerId) &&
+          (isJobOwner(jobId) || existing().authorUid == request.auth.uid || isAdmin());
+
+        allow list: if isVerifiedUser() &&
+          isValidId(jobId) &&
+          (isJobOwner(jobId) || existing().authorUid == request.auth.uid || isAdmin());
+
+        allow create: if isVerifiedUser() &&
+          isValidId(jobId) &&
+          isValidId(offerId) &&
+          isValidOffer(incoming()) &&
+          incoming().id == offerId &&
+          incoming().jobId == jobId &&
+          incoming().authorUid == request.auth.uid &&
+          incoming().accepted == false &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/jobs/$(jobId)) &&
+          get(/databases/$(database)/documents/jobs/$(jobId)).data.status == 'active' &&
+          getAfter(/databases/$(database)/documents/jobs/$(jobId)).data.lastOfferId == offerId;
+
+        allow update: if isVerifiedUser() &&
+          isValidId(jobId) &&
+          isValidId(offerId) &&
+          isValidOffer(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().jobId == existing().jobId &&
+          incoming().authorUid == existing().authorUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            (
+              isJobOwner(jobId) &&
+              existing().accepted == false &&
+              incoming().accepted == true &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['accepted', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(jobId) &&
+          isValidId(offerId) &&
+          (existing().authorUid == request.auth.uid || isAdmin());
+      }
+    }
+
+    // Isolated User Accounts (PII restricted to owner and admin)
+    match /users/{userId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(userId) &&
+        (request.auth.uid == userId || isAdmin());
+
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserAccount(incoming()) &&
+        incoming().id == userId &&
+        incoming().isPro == false &&
+        incoming().role == 'user' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserAccount(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            request.auth.uid == userId &&
+            incoming().isPro == existing().isPro &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'phone',
+              'city',
+              'accountType',
+              'companyName',
+              'pib',
+              'wantsNotifications',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // Promo Applications
+    match /promoApplications/{appId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(appId) &&
+        (existing().authorUid == request.auth.uid || isAdmin());
+
+      allow list: if isVerifiedUser() &&
+        (existing().authorUid == request.auth.uid || isAdmin());
+
+      allow create: if isVerifiedUser() &&
+        isValidId(appId) &&
+        isValidPromoApplication(incoming()) &&
+        incoming().id == appId &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().referralApproved == false &&
+        incoming().createdAt == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(appId) &&
+        isValidPromoApplication(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt;
+
+      allow delete: if isAdmin() && isValidId(appId);
+    }
+
+    // Global Site Settings
+    match /settings/{settingId} {
+      allow get: if settingId == 'site';
+      allow list: if false;
+      allow create, update: if isAdmin() &&
+        settingId == 'site' &&
+        isValidSiteSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Admin Markers
+    match /admins/{adminUid} {
+      allow get: if isVerifiedUser() &&
+        isValidId(adminUid) &&
+        (request.auth.uid == adminUid || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+  }
+}

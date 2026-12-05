@@ -78,16 +78,16 @@ export const PromoPackageModal: React.FC<PromoPackageModalProps> = ({
     setErrorMsg(null);
     setSuccessMsg(null);
 
-    if (!employerName.trim()) {
-      setErrorMsg('Unesite vaše ime, prezime ili naziv firme.');
+    if (employerName.trim().length < 2) {
+      setErrorMsg('Unesite vaše ime, prezime ili naziv firme (najmanje 2 karaktera).');
       return;
     }
-    if (!contact.trim()) {
+    if (contact.trim().length < 4) {
       setErrorMsg('Unesite kontakt telefon ili mejl adresu.');
       return;
     }
-    if (!city.trim()) {
-      setErrorMsg('Unesite grad ili mesto.');
+    if (city.trim().length < 2) {
+      setErrorMsg('Unesite grad ili mesto (najmanje 2 slova).');
       return;
     }
 
@@ -102,9 +102,9 @@ export const PromoPackageModal: React.FC<PromoPackageModalProps> = ({
       }
 
       const trimmedDesc = jobDescription.trim();
-      if (trimmedDesc.length < 10) {
+      if (trimmedDesc.length < 10 || trimmedDesc.length > 3000) {
         setErrorMsg(
-          'Ako želite odmah da objavite oglas, opišite posao u najmanje 10 karaktera (ili odčekirajte opciju).'
+          'Ako želite odmah da objavite oglas, opišite posao između 10 i 3000 karaktera (ili odčekirajte opciju).'
         );
         return;
       }
@@ -121,7 +121,7 @@ export const PromoPackageModal: React.FC<PromoPackageModalProps> = ({
       let parsedBudget: number | null = null;
       if (budgetInput.trim() !== '') {
         const numeric = Number(budgetInput.replace(/\D/g, ''));
-        if (Number.isNaN(numeric) || numeric <= 0) {
+        if (Number.isNaN(numeric) || numeric <= 0 || numeric > 100000000) {
           setErrorMsg('Okvirni budžet mora biti pozitivan iznos u dinarima (RSD).');
           return;
         }

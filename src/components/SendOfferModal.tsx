@@ -58,20 +58,20 @@ export const SendOfferModal: React.FC<SendOfferModalProps> = ({
     const trimmedPhone = phone.trim();
     const numericPrice = Number(priceInput.replace(/\D/g, ''));
 
-    if (!trimmedName) {
-      setErrorMsg('Unesite vaše ime i prezime.');
+    if (trimmedName.length < 2) {
+      setErrorMsg('Unesite vaše ime i prezime (najmanje 2 karaktera).');
       return;
     }
-    if (Number.isNaN(numericPrice) || numericPrice <= 0) {
+    if (Number.isNaN(numericPrice) || numericPrice <= 0 || numericPrice > 100000000) {
       setErrorMsg('Unesite vašu ponuđenu cenu u dinarima (RSD).');
       return;
     }
-    if (trimmedMessage.length < 5) {
-      setErrorMsg('Napišite kratku poruku (npr. kada možete da dođete).');
+    if (trimmedMessage.length < 5 || trimmedMessage.length > 2000) {
+      setErrorMsg('Napišite poruku između 5 i 2000 karaktera (npr. kada možete da dođete).');
       return;
     }
-    if (!trimmedPhone) {
-      setErrorMsg('Unesite kontakt telefon kako bi korisnik mogao da vas pozove.');
+    if (trimmedPhone.length < 6 || trimmedPhone.length > 24) {
+      setErrorMsg('Unesite ispravan kontakt telefon (najmanje 6 cifara).');
       return;
     }
 

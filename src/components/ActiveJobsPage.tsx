@@ -273,7 +273,9 @@ export const ActiveJobsPage: React.FC<ActiveJobsPageProps> = ({
     const canRenew =
       isExpiringSoon &&
       Boolean(onRenewJob) &&
-      (!job.ownerId || currentUser?.id === job.ownerId);
+      ((!job.ownerId && !job.authorUid) ||
+        currentUser?.id === job.ownerId ||
+        currentUser?.id === job.authorUid);
 
     return (
       <article
@@ -445,7 +447,7 @@ export const ActiveJobsPage: React.FC<ActiveJobsPageProps> = ({
                 <span className="tabular-nums">
                   {isDemo
                     ? `Primer ponuda (${job.offers.length})`
-                    : `Pogledaj ponude (${job.offers.length})`}
+                    : `Pogledaj ponude (${Math.max(job.offersCount ?? 0, job.offers.length)})`}
                 </span>
               </button>
             )}
@@ -457,7 +459,9 @@ export const ActiveJobsPage: React.FC<ActiveJobsPageProps> = ({
                 className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Eye className="w-4 h-4 text-slate-500" aria-hidden="true" />
-                <span className="tabular-nums">Upiti ({job.offers.length})</span>
+                <span className="tabular-nums">
+                  Upiti ({Math.max(job.offersCount ?? 0, job.offers.length)})
+                </span>
               </button>
             )}
 

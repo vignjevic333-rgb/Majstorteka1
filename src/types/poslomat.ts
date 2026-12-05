@@ -27,6 +27,7 @@ export type PackageId = 'start' | 'istaknuti' | 'biznis';
 export interface Offer {
   id: string;
   jobId: string;
+  authorUid?: string;
   bidderName: string;
   providerType: ProviderType;
   priceRsd: number;
@@ -42,6 +43,7 @@ export type AdStatus = 'active' | 'expired' | 'paused';
 
 export interface JobPost {
   id: string;
+  authorUid?: string;
   title: string;
   description: string;
   city: CityName;
@@ -52,6 +54,8 @@ export interface JobPost {
   budgetRsd?: number | null;
   createdAt: string;
   offers: Offer[];
+  offersCount?: number;
+  lastOfferId?: string;
   status?: AdStatus;
   isFeatured?: boolean;
   packageType?: PackageId;

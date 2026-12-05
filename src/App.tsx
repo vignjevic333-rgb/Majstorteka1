@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2 } from 'lucide-react';
-import { signOut as firebaseSignOut } from 'firebase/auth';
+import {
+  onAuthStateChanged,
+  signOut as firebaseSignOut,
+} from 'firebase/auth';
 import { firebaseAuth } from './firebase';
 import { ActiveJobsPage } from './components/ActiveJobsPage';
 import { AdminModal } from './components/AdminModal';
@@ -27,6 +30,7 @@ import {
   AccountType,
   AuthMethod,
   CategoryId,
+  computeAdExpiresAt,
   EXPIRY_REMINDER_DAYS,
   getAdRemainingDays,
   JobBoardType,
@@ -43,7 +47,6 @@ import {
   activateProUserAsAdmin,
   approveReferralDiscountAsAdmin,
   clearDemoJobsAsAdmin,
-  createJobOnServer,
   deleteJobAsAdmin,
   deleteOfferAsAdmin,
   deletePromoApplicationAsAdmin,
@@ -51,9 +54,7 @@ import {
   deleteUserAsAdmin,
   fetchAdminDashboardData,
   fetchBootstrap,
-  fetchServerJobs,
   generateReferralCodeAsAdmin,
-  getUserAuthToken,
   loginUserOnServer,
   logoutUserOnServer,
   markExpiryReminderSentOnServer,
@@ -65,6 +66,25 @@ import {
   syncSessionOnServer,
   toggleFeaturedJobAsAdmin,
 } from './utils/api';
+import {
+  acceptOfferInFirestore,
+  createJobInFirestore,
+  createPromoApplicationInFirestore,
+  deleteJobInFirestore,
+  deleteOfferInFirestore,
+  fetchOffersForJobFromFirestore,
+  fetchUserProfileFromFirestore,
+  generateFirestoreId,
+  isFirebaseAdminUser,
+  markExpiryReminderSentInFirestore,
+  renewJobInFirestore,
+  saveSiteSettingsInFirestore,
+  submitOfferInFirestore,
+  subscribeToActiveJobs,
+  subscribeToOwnerJobs,
+  subscribeToSiteSettings,
+  toggleFeaturedJobInFirestore,
+} from './utils/firestoreJobs';
 import { sendAdExpiryReminderEmail } from './utils/web3forms';
 
 const USER_SESSION_STORAGE_KEY = 'poslomat_user_v1';
@@ -265,6 +285,8 @@ export default function App() {
   // Modals
   const [sendOfferJobId, setSendOfferJobId] = useState<string | null>(null);
   const [viewOffersJobId, setViewOffersJobId] = useState<string | null>(null);
+  const [loadingOffersJobId, setLoadingOffersJobId] = useState<string | null>(null);
+  const [offersAccessNotice, setOffersAccessNotice] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalNotice, setAuthModalNotice] = useState<string | null>(null);
   const [selectedPromoPackageId, setSelectedPromoPackageId] =
@@ -274,6 +296,10 @@ export default function App() {
     index: number;
     title?: string;
   } | null>(null);
+
+  // Firebase Auth tracking
+  const [firebaseAuthReady, setFirebaseAuthReady] = useState(false);
+  const [firebaseUid, setFirebaseUid] = useState<string | null>(null);
 
   const activePageRef = useRef(activePage);
   activePageRef.current = activePage;
@@ -286,6 +312,12 @@ export default function App() {
   const dispatchedReminderIdsRef = useRef<Set<string>>(new Set());
   const jobsRef = useRef(jobs);
   jobsRef.current = jobs;
+  const firestoreActiveJobsRef = useRef<JobPost[]>([]);
+  const firestoreOwnerJobsRef = useRef<JobPost[]>([]);
+  const legacyJobsRef = useRef<JobPost[]>(
+    Array.isArray(INITIAL_JOBS) ? INITIAL_JOBS : []
+  );
+  const offersCacheRef = useRef<Map<string, Offer[]>>(new Map());
   const registeredUsersRef = useRef(registeredUsers);
   registeredUsersRef.current = registeredUsers;
   const currentUserRef = useRef(currentUser);
@@ -319,6 +351,57 @@ export default function App() {
     setAuthModalOpen(true);
   }, []);
 
+  const mergeAllJobs = useCallback(() => {
+    const byId = new Map<string, JobPost>();
+
+    for (const legacyJob of legacyJobsRef.current) {
+      byId.set(legacyJob.id, legacyJob);
+    }
+
+    const applyFirestoreJob = (fsJob: JobPost) => {
+      const existing = byId.get(fsJob.id);
+      const cachedOffers = offersCacheRef.current.get(fsJob.id);
+      const mergedOffers =
+        cachedOffers && cachedOffers.length > 0
+          ? cachedOffers
+          : existing?.offers && existing.offers.length > 0
+            ? existing.offers
+            : fsJob.offers;
+
+      byId.set(fsJob.id, {
+        ...fsJob,
+        ownerEmail: existing?.ownerEmail || fsJob.ownerEmail,
+        offers: mergedOffers,
+        offersCount: Math.max(fsJob.offersCount ?? 0, mergedOffers.length),
+      });
+    };
+
+    for (const fsJob of firestoreActiveJobsRef.current) {
+      applyFirestoreJob(fsJob);
+    }
+    for (const ownerJob of firestoreOwnerJobsRef.current) {
+      applyFirestoreJob(ownerJob);
+    }
+
+    const merged = Array.from(byId.values()).sort((a, b) => {
+      const aDemo = a.isDemo ? 1 : 0;
+      const bDemo = b.isDemo ? 1 : 0;
+      if (aDemo !== bDemo) return aDemo - bDemo;
+      if (!aDemo && !bDemo) {
+        const timeDiff =
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        if (timeDiff !== 0) return timeDiff;
+      }
+      const aFeat = a.isFeatured ? 1 : 0;
+      const bFeat = b.isFeatured ? 1 : 0;
+      if (aFeat !== bFeat) return bFeat - aFeat;
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
+
+    jobsRef.current = merged;
+    setJobs(merged);
+  }, []);
+
   // Keep user display profile (without PIN/tokens) across page reloads
   useEffect(() => {
     try {
@@ -340,90 +423,101 @@ export default function App() {
     }
   }, [currentUser]);
 
-  // Synchronize jobs & settings from central server JSON store + live SSE updates across devices
+  // Track Firebase Auth readiness and hydrate Firestore user profile on reload
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(firebaseAuth, (fbUser) => {
+      setFirebaseAuthReady(true);
+      const verifiedUid = fbUser && fbUser.emailVerified ? fbUser.uid : null;
+      setFirebaseUid(verifiedUid);
+
+      if (verifiedUid && !currentUserRef.current) {
+        void fetchUserProfileFromFirestore(verifiedUid)
+          .then((profile) => {
+            if (profile && !currentUserRef.current) {
+              setCurrentUser(profile);
+            }
+          })
+          .catch(() => {});
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  // Real-time Firestore synchronization for all public active ads + site settings across devices
+  useEffect(() => {
+    const unsubscribeActiveJobs = subscribeToActiveJobs((activeJobs) => {
+      firestoreActiveJobsRef.current = activeJobs;
+      mergeAllJobs();
+    });
+    const unsubscribeSettings = subscribeToSiteSettings((fsSettings) => {
+      setSiteSettings(fsSettings);
+    });
+
+    return () => {
+      unsubscribeActiveJobs();
+      unsubscribeSettings();
+    };
+  }, [mergeAllJobs]);
+
+  // Real-time Firestore synchronization for signed-in owner's ads (including non-active/expired)
+  useEffect(() => {
+    if (!firebaseAuthReady || !firebaseUid) {
+      firestoreOwnerJobsRef.current = [];
+      mergeAllJobs();
+      return;
+    }
+
+    const unsubscribeOwner = subscribeToOwnerJobs(firebaseUid, (ownerJobs) => {
+      firestoreOwnerJobsRef.current = ownerJobs;
+      mergeAllJobs();
+    });
+
+    return unsubscribeOwner;
+  }, [firebaseAuthReady, firebaseUid, mergeAllJobs]);
+
+  // Bootstrap demo/legacy ads & settings from server as secondary baseline
   useEffect(() => {
     let active = true;
-
-    const loadFromServer = async (bumpRefresh = false) => {
-      try {
-        const data = await fetchBootstrap();
-        if (!active) return;
-        if (Array.isArray(data.jobs)) {
-          jobsRef.current = data.jobs;
-          setJobs(data.jobs);
-        }
-        if (
-          data.settings &&
-          typeof data.settings.heroTitle === 'string' &&
-          typeof data.settings.heroSubtitle === 'string'
-        ) {
-          setSiteSettings(data.settings);
-        }
-        if (bumpRefresh) {
-          setJobsRefreshVersion((v) => v + 1);
-        }
-      } catch {
-        // Keep current view on transient network error
-      }
-    };
-
-    const initializeSessionAndData = async () => {
+    const loadBaseline = async () => {
       const existingUser = currentUserRef.current;
-      if (existingUser && !getUserAuthToken()) {
+      if (existingUser) {
         try {
           const synced = await syncSessionOnServer(existingUser);
           if (active) {
             setCurrentUser(synced.user);
           }
         } catch {
-          // Ignore sync failure
+          // Ignore legacy sync failure
         }
       }
-      await loadFromServer(false);
-    };
-
-    void initializeSessionAndData();
-
-    let eventSource: EventSource | null = null;
-    if (typeof window.EventSource !== 'undefined') {
-      eventSource = new EventSource('/api/events');
-      eventSource.addEventListener('jobs-updated', () => {
-        void loadFromServer(true);
-      });
-    }
-
-    const handleVisibilityOrFocus = () => {
-      if (document.visibilityState === 'visible') {
-        void fetchServerJobs()
-          .then((res) => {
-            if (!active || !Array.isArray(res.jobs)) return;
-            jobsRef.current = res.jobs;
-            setJobs(res.jobs);
-          })
-          .catch(() => {});
+      try {
+        const data = await fetchBootstrap();
+        if (!active) return;
+        if (Array.isArray(data.jobs)) {
+          legacyJobsRef.current = data.jobs;
+          mergeAllJobs();
+        }
+        if (
+          data.settings &&
+          typeof data.settings.heroTitle === 'string' &&
+          typeof data.settings.heroSubtitle === 'string'
+        ) {
+          setSiteSettings((prev) =>
+            prev.heroTitle === DEFAULT_SITE_SETTINGS.heroTitle
+              ? data.settings
+              : prev
+          );
+        }
+      } catch {
+        // Keep current view on transient network error
       }
     };
 
-    window.addEventListener('focus', handleVisibilityOrFocus);
-    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
-    const pollIntervalId = window.setInterval(() => {
-      void fetchServerJobs()
-        .then((res) => {
-          if (!active || !Array.isArray(res.jobs)) return;
-          jobsRef.current = res.jobs;
-          setJobs(res.jobs);
-        })
-        .catch(() => {});
-    }, 20000);
-
+    void loadBaseline();
     return () => {
       active = false;
-      eventSource?.close();
-      window.removeEventListener('focus', handleVisibilityOrFocus);
-      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
-      window.clearInterval(pollIntervalId);
     };
-  }, []);
+  }, [mergeAllJobs]);
 
   // Secret Admin Trigger #2 (?admin=1 in URL) and #3 (Ctrl + Shift + A)
   useEffect(() => {
@@ -469,34 +563,81 @@ export default function App() {
 
   const handleRenewJob = useCallback(
     async (jobId: string, fromDeepLink = false) => {
+      const existingJob = jobsRef.current.find((j) => j.id === jobId);
+      const isFirestoreJob = Boolean(existingJob?.authorUid);
+
       try {
-        const res = await renewJobOnServer(jobId);
-        dispatchedReminderIdsRef.current.delete(jobId);
-        jobsRef.current = res.jobs;
-        setJobs(res.jobs);
-        setJobsRefreshVersion((v) => v + 1);
+        let targetJob: JobPost | undefined = existingJob;
 
-        const targetJob = res.job;
-        const boardSlug =
-          targetJob.boardType === 'ponuda' ? 'ponuda-majstora' : 'potraznja';
-        const targetPage: ActivePage =
-          targetJob.boardType === 'ponuda' ? 'providers' : 'jobs';
-        const targetHash = `#${boardSlug}/${targetJob.category}`;
-
-        setActivePage(targetPage);
-        setSelectedCategory(targetJob.category);
-        lastSectionIdRef.current = null;
-
-        if (fromDeepLink) {
-          window.history.replaceState(null, '', buildUrlWithHash(targetHash));
-        } else if (window.location.hash !== targetHash) {
-          window.history.pushState(null, '', buildUrlWithHash(targetHash));
+        if (isFirestoreJob || (!existingJob && firebaseAuth.currentUser?.emailVerified)) {
+          if (!firebaseAuth.currentUser || !firebaseAuth.currentUser.emailVerified) {
+            const msg =
+              'Za obnovu oglasa prijavite se putem Google (Gmail) naloga.';
+            showToast(msg);
+            openAuthWithNotice(msg);
+            return;
+          }
+          const newExpiresAt = await renewJobInFirestore(jobId);
+          const nowIso = new Date().toISOString();
+          firestoreActiveJobsRef.current = firestoreActiveJobsRef.current.map(
+            (j) =>
+              j.id === jobId
+                ? {
+                    ...j,
+                    status: 'active',
+                    expiresAt: newExpiresAt,
+                    renewedAt: nowIso,
+                    expiryReminderSentAt: undefined,
+                  }
+                : j
+          );
+          firestoreOwnerJobsRef.current = firestoreOwnerJobsRef.current.map(
+            (j) =>
+              j.id === jobId
+                ? {
+                    ...j,
+                    status: 'active',
+                    expiresAt: newExpiresAt,
+                    renewedAt: nowIso,
+                    expiryReminderSentAt: undefined,
+                  }
+                : j
+          );
+          mergeAllJobs();
+          targetJob =
+            jobsRef.current.find((j) => j.id === jobId) || existingJob;
+        } else {
+          const res = await renewJobOnServer(jobId);
+          legacyJobsRef.current = res.jobs;
+          mergeAllJobs();
+          targetJob = res.job;
         }
 
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-        showToast(
-          `Vaš oglas „${targetJob.title}“ je besplatno obnovljen za narednih 30 dana!`
-        );
+        dispatchedReminderIdsRef.current.delete(jobId);
+        setJobsRefreshVersion((v) => v + 1);
+
+        if (targetJob) {
+          const boardSlug =
+            targetJob.boardType === 'ponuda' ? 'ponuda-majstora' : 'potraznja';
+          const targetPage: ActivePage =
+            targetJob.boardType === 'ponuda' ? 'providers' : 'jobs';
+          const targetHash = `#${boardSlug}/${targetJob.category}`;
+
+          setActivePage(targetPage);
+          setSelectedCategory(targetJob.category);
+          lastSectionIdRef.current = null;
+
+          if (fromDeepLink) {
+            window.history.replaceState(null, '', buildUrlWithHash(targetHash));
+          } else if (window.location.hash !== targetHash) {
+            window.history.pushState(null, '', buildUrlWithHash(targetHash));
+          }
+
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          showToast(
+            `Vaš oglas „${targetJob.title}“ je besplatno obnovljen za narednih 30 dana!`
+          );
+        }
       } catch {
         if (fromDeepLink) {
           window.history.replaceState(null, '', buildUrlWithHash('#potraznja'));
@@ -506,16 +647,23 @@ export default function App() {
         }
       }
     },
-    [showToast]
+    [mergeAllJobs, openAuthWithNotice, showToast]
   );
 
-  // Automatic 3-day expiry reminder check via Web3Forms
+  // Automatic 3-day expiry reminder check via Web3Forms (only for own or admin-authorized ads)
   useEffect(() => {
     const checkExpiringAds = () => {
+      const fbUser = firebaseAuth.currentUser;
       const nowIso = new Date().toISOString();
       const candidates = jobsRef.current.filter((job) => {
         if (job.isDemo || job.expiryReminderSentAt) return false;
         if (dispatchedReminderIdsRef.current.has(job.id)) return false;
+        if (job.authorUid) {
+          const canUpdate =
+            Boolean(fbUser?.emailVerified) &&
+            (job.authorUid === fbUser?.uid || isFirebaseAdminUser());
+          if (!canUpdate) return false;
+        }
         const rem = getAdRemainingDays(job);
         return rem !== null && rem <= EXPIRY_REMINDER_DAYS && rem > -7;
       });
@@ -536,7 +684,11 @@ export default function App() {
         const categoryName =
           CATEGORIES.find((c) => c.id === job.category)?.name || job.category;
         const ownerEmail = resolveJobOwnerEmail(job);
-        void markExpiryReminderSentOnServer(job.id).catch(() => {});
+        if (job.authorUid) {
+          void markExpiryReminderSentInFirestore(job.id).catch(() => {});
+        } else {
+          void markExpiryReminderSentOnServer(job.id).catch(() => {});
+        }
         void sendAdExpiryReminderEmail({
           job,
           ownerEmail,
@@ -846,51 +998,96 @@ export default function App() {
     }
   }, []);
 
+  const handleOpenViewOffers = useCallback(async (job: JobPost) => {
+    setViewOffersJobId(job.id);
+    setOffersAccessNotice(null);
+
+    if (job.isDemo) return;
+
+    const fbUser = firebaseAuth.currentUser;
+    if (job.authorUid) {
+      if (!fbUser || !fbUser.emailVerified) {
+        if ((job.offersCount ?? 0) > 0 || job.offers.length > 0) {
+          setOffersAccessNotice(
+            'Za uvid u detalje pristiglih ponuda prijavite se putem Google (Gmail) naloga kao autor oglasa ili ponuđač.'
+          );
+        }
+        return;
+      }
+
+      const isOwnerOrAdmin =
+        isFirebaseAdminUser() || job.authorUid === fbUser.uid;
+      setLoadingOffersJobId(job.id);
+      try {
+        const fetched = await fetchOffersForJobFromFirestore(
+          job.id,
+          job.authorUid
+        );
+        offersCacheRef.current.set(job.id, fetched);
+        mergeAllJobs();
+        if (!isOwnerOrAdmin) {
+          setOffersAccessNotice(
+            fetched.length > 0
+              ? 'Prikazane su vaše poslate ponude za ovaj oglas. Sve ostale ponude vidi isključivo autor oglasa.'
+              : 'Detalje tuđih ponuda može pregledati isključivo autor oglasa. Možete poslati svoju ponudu ispod.'
+          );
+        }
+      } catch {
+        setOffersAccessNotice(
+          'Nije moguće učitati listu ponuda za ovaj oglas.'
+        );
+      } finally {
+        setLoadingOffersJobId(null);
+      }
+    }
+  }, [mergeAllJobs]);
+
   const handlePublishJob = useCallback(
     async (
       jobData: Omit<JobPost, 'id' | 'createdAt' | 'offers'>
     ): Promise<JobPost | null> => {
-      if (!currentUser) {
+      if (
+        !currentUser ||
+        !firebaseAuth.currentUser ||
+        !firebaseAuth.currentUser.emailVerified
+      ) {
         const msg =
-          'Prijava je neophodna za kreiranje i objavljivanje oglasa. Prijavite se ili se registrujte.';
+          'Za objavu oglasa i automatsku sinhronizaciju na svim uređajima prijavite se putem Google (Gmail) naloga.';
         showToast(msg);
         openAuthWithNotice(msg);
         return null;
       }
 
-      if (!getUserAuthToken()) {
-        try {
-          const synced = await syncSessionOnServer(currentUser);
-          setCurrentUser(synced.user);
-        } catch {
-          const msg =
-            'Sesija je istekla. Prijavite se ponovo da biste objavili oglas.';
-          showToast(msg);
-          openAuthWithNotice(msg);
-          return null;
-        }
-      }
-
       const targetBoard: JobBoardType = jobData.boardType || 'potraznja';
-      const res = await createJobOnServer({
-        ...jobData,
-        boardType: targetBoard,
-        status: 'active',
-      });
+      const createdJob = await createJobInFirestore(
+        {
+          ...jobData,
+          boardType: targetBoard,
+          status: 'active',
+        },
+        currentUser
+      );
 
-      jobsRef.current = res.jobs;
-      setJobs(res.jobs);
+      if (
+        !firestoreActiveJobsRef.current.some((j) => j.id === createdJob.id)
+      ) {
+        firestoreActiveJobsRef.current = [
+          createdJob,
+          ...firestoreActiveJobsRef.current,
+        ];
+      }
+      mergeAllJobs();
       setSelectedCity('');
       setSelectedCategory('sve');
       setJobsRefreshVersion((v) => v + 1);
       showToast(
         targetBoard === 'ponuda'
-          ? 'Usluga je odmah objavljena i vidljiva na svim uređajima!'
-          : 'Oglas je odmah sačuvan na serveru i postavljen na vrh liste!'
+          ? 'Usluga je odmah sačuvana u bazi i vidljiva na svim uređajima!'
+          : 'Oglas je odmah sačuvan u Firestore bazi i vidljiv na svim uređajima!'
       );
-      return res.job;
+      return createdJob;
     },
-    [currentUser, openAuthWithNotice, showToast]
+    [currentUser, mergeAllJobs, openAuthWithNotice, showToast]
   );
 
   const handleViewPublishedAd = useCallback(
@@ -946,7 +1143,11 @@ export default function App() {
         targetJob.category;
       const ownerEmail = resolveJobOwnerEmail(targetJob);
 
-      await markExpiryReminderSentOnServer(jobId).catch(() => {});
+      if (targetJob.authorUid) {
+        await markExpiryReminderSentInFirestore(jobId).catch(() => {});
+      } else {
+        await markExpiryReminderSentOnServer(jobId).catch(() => {});
+      }
       await sendAdExpiryReminderEmail({
         job: targetJob,
         ownerEmail,
@@ -966,21 +1167,62 @@ export default function App() {
       jobId: string,
       offerData: Omit<Offer, 'id' | 'jobId' | 'createdAt'>
     ) => {
+      const targetJob = jobsRef.current.find((j) => j.id === jobId);
+      if (targetJob?.authorUid) {
+        if (!firebaseAuth.currentUser || !firebaseAuth.currentUser.emailVerified) {
+          const msg =
+            'Za slanje ponude na oglas prijavite se putem Google (Gmail) naloga.';
+          showToast(msg);
+          openAuthWithNotice(msg);
+          throw new Error(msg);
+        }
+        const newOffer = await submitOfferInFirestore(jobId, offerData);
+        const existingOffers = offersCacheRef.current.get(jobId) || [];
+        offersCacheRef.current.set(jobId, [newOffer, ...existingOffers]);
+        firestoreActiveJobsRef.current = firestoreActiveJobsRef.current.map(
+          (j) =>
+            j.id === jobId
+              ? {
+                  ...j,
+                  offersCount: (j.offersCount ?? 0) + 1,
+                  lastOfferId: newOffer.id,
+                }
+              : j
+        );
+        mergeAllJobs();
+        setJobsRefreshVersion((v) => v + 1);
+        showToast('Tvoja ponuda u dinarima je uspešno sačuvana.');
+        return;
+      }
+
       const res = await submitOfferOnServer(jobId, offerData);
-      jobsRef.current = res.jobs;
-      setJobs(res.jobs);
+      legacyJobsRef.current = res.jobs;
+      mergeAllJobs();
       setJobsRefreshVersion((v) => v + 1);
       showToast('Tvoja ponuda u dinarima je uspešno sačuvana.');
     },
-    [showToast]
+    [mergeAllJobs, openAuthWithNotice, showToast]
   );
 
   const handleAcceptOffer = useCallback(
     async (jobId: string, offerId: string) => {
       try {
-        const res = await acceptOfferOnServer(jobId, offerId);
-        jobsRef.current = res.jobs;
-        setJobs(res.jobs);
+        const targetJob = jobsRef.current.find((j) => j.id === jobId);
+        if (targetJob?.authorUid) {
+          await acceptOfferInFirestore(jobId, offerId);
+          const existingOffers = offersCacheRef.current.get(jobId) || [];
+          offersCacheRef.current.set(
+            jobId,
+            existingOffers.map((o) =>
+              o.id === offerId ? { ...o, accepted: true } : o
+            )
+          );
+          mergeAllJobs();
+        } else {
+          const res = await acceptOfferOnServer(jobId, offerId);
+          legacyJobsRef.current = res.jobs;
+          mergeAllJobs();
+        }
         showToast('Ponuda je prihvaćena! Broj telefona ponuđača je otključan.');
       } catch (err) {
         showToast(
@@ -990,62 +1232,95 @@ export default function App() {
         );
       }
     },
-    [showToast]
+    [mergeAllJobs, showToast]
   );
 
   const handleDeleteJob = useCallback(
     async (jobId: string) => {
       try {
-        const res = await deleteJobAsAdmin(jobId);
-        jobsRef.current = res.jobs;
-        setJobs(res.jobs);
+        const targetJob = jobsRef.current.find((j) => j.id === jobId);
+        if (targetJob?.authorUid) {
+          await deleteJobInFirestore(jobId);
+          firestoreActiveJobsRef.current = firestoreActiveJobsRef.current.filter(
+            (j) => j.id !== jobId
+          );
+          firestoreOwnerJobsRef.current = firestoreOwnerJobsRef.current.filter(
+            (j) => j.id !== jobId
+          );
+          mergeAllJobs();
+        } else {
+          const res = await deleteJobAsAdmin(jobId);
+          legacyJobsRef.current = res.jobs;
+          mergeAllJobs();
+        }
         setJobsRefreshVersion((v) => v + 1);
-        showToast('Oglas je uklonjen sa servera.');
+        showToast('Oglas je uklonjen iz baze podataka.');
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Brisanje nije uspelo.');
       }
     },
-    [showToast]
+    [mergeAllJobs, showToast]
   );
 
   const handleClearDemoJobs = useCallback(async () => {
     try {
       const res = await clearDemoJobsAsAdmin();
-      jobsRef.current = res.jobs;
-      setJobs(res.jobs);
+      legacyJobsRef.current = res.jobs;
+      mergeAllJobs();
       setJobsRefreshVersion((v) => v + 1);
       showToast('Svi zaključani demo primeri oglasa su uklonjeni.');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Uklanjanje nije uspelo.');
     }
-  }, [showToast]);
+  }, [mergeAllJobs, showToast]);
 
   const handleDeleteOffer = useCallback(
     async (jobId: string, offerId: string) => {
       try {
-        const res = await deleteOfferAsAdmin(jobId, offerId);
-        jobsRef.current = res.jobs;
-        setJobs(res.jobs);
+        const targetJob = jobsRef.current.find((j) => j.id === jobId);
+        if (targetJob?.authorUid) {
+          await deleteOfferInFirestore(jobId, offerId);
+          const existingOffers = offersCacheRef.current.get(jobId) || [];
+          offersCacheRef.current.set(
+            jobId,
+            existingOffers.filter((o) => o.id !== offerId)
+          );
+          mergeAllJobs();
+        } else {
+          const res = await deleteOfferAsAdmin(jobId, offerId);
+          legacyJobsRef.current = res.jobs;
+          mergeAllJobs();
+        }
         showToast('Ponuda je uklonjena.');
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Brisanje nije uspelo.');
       }
     },
-    [showToast]
+    [mergeAllJobs, showToast]
   );
 
   const handleToggleFeaturedJob = useCallback(
     async (jobId: string) => {
       try {
-        const res = await toggleFeaturedJobAsAdmin(jobId);
-        jobsRef.current = res.jobs;
-        setJobs(res.jobs);
+        const targetJob = jobsRef.current.find((j) => j.id === jobId);
+        if (targetJob?.authorUid) {
+          const nextFeatured = !targetJob.isFeatured;
+          await toggleFeaturedJobInFirestore(jobId, nextFeatured);
+          firestoreActiveJobsRef.current = firestoreActiveJobsRef.current.map(
+            (j) => (j.id === jobId ? { ...j, isFeatured: nextFeatured } : j)
+          );
+          mergeAllJobs();
+        } else {
+          const res = await toggleFeaturedJobAsAdmin(jobId);
+          legacyJobsRef.current = res.jobs;
+          mergeAllJobs();
+        }
         showToast('Status isticanja oglasa je ažuriran.');
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Izmena nije uspela.');
       }
     },
-    [showToast]
+    [mergeAllJobs, showToast]
   );
 
   const handleSubmitPromoApplication = useCallback(
@@ -1053,38 +1328,72 @@ export default function App() {
       appData: Omit<PromoApplication, 'id' | 'createdAt'>,
       optionalJob?: Omit<JobPost, 'id' | 'createdAt' | 'offers'>
     ): Promise<JobPost | null> => {
-      if (optionalJob && !currentUser) {
+      if (
+        optionalJob &&
+        (!currentUser ||
+          !firebaseAuth.currentUser ||
+          !firebaseAuth.currentUser.emailVerified)
+      ) {
         const msg =
-          'Prijava je neophodna za kreiranje i objavljivanje oglasa. Prijavite se ili se registrujte.';
+          'Za objavu oglasa i sinhronizaciju na svim uređajima prijavite se putem Google (Gmail) naloga.';
         showToast(msg);
         openAuthWithNotice(msg);
         return null;
       }
 
-      if (optionalJob && currentUser && !getUserAuthToken()) {
-        const synced = await syncSessionOnServer(currentUser);
-        setCurrentUser(synced.user);
+      if (firebaseAuth.currentUser?.emailVerified) {
+        await createPromoApplicationInFirestore(appData).catch(() => {});
       }
 
-      const res = await submitPromoApplicationOnServer(appData, optionalJob);
-      setPromoApplications((prev) => [res.application, ...prev]);
-      jobsRef.current = res.jobs;
-      setJobs(res.jobs);
-
-      if (res.job) {
+      let createdJob: JobPost | null = null;
+      if (optionalJob && currentUser) {
+        createdJob = await createJobInFirestore(
+          {
+            ...optionalJob,
+            status: 'active',
+            expiresAt: computeAdExpiresAt(),
+          },
+          currentUser
+        );
+        if (
+          !firestoreActiveJobsRef.current.some((j) => j.id === createdJob!.id)
+        ) {
+          firestoreActiveJobsRef.current = [
+            createdJob,
+            ...firestoreActiveJobsRef.current,
+          ];
+        }
+        mergeAllJobs();
         setSelectedCity('');
         setSelectedCategory('sve');
         setJobsRefreshVersion((v) => v + 1);
       }
 
+      // Best-effort mirror of promo application metadata for legacy admin listing
+      const fallbackApp: PromoApplication = {
+        id: generateFirestoreId('promo'),
+        ...appData,
+        createdAt: new Date().toISOString(),
+      };
+      void submitPromoApplicationOnServer(appData)
+        .then((res) => {
+          setPromoApplications((prev) => [
+            res.application,
+            ...prev.filter((p) => p.id !== fallbackApp.id),
+          ]);
+        })
+        .catch(() => {
+          setPromoApplications((prev) => [fallbackApp, ...prev]);
+        });
+
       showToast(
-        res.job
-          ? `Paket ${appData.packageName} je aktiviran i vaš oglas je objavljen!`
+        createdJob
+          ? `Paket ${appData.packageName} je aktiviran i vaš oglas je objavljen na svim uređajima!`
           : `Prijava za ${appData.packageName} je uspešno zabeležena!`
       );
-      return res.job;
+      return createdJob;
     },
-    [currentUser, openAuthWithNotice, showToast]
+    [currentUser, mergeAllJobs, openAuthWithNotice, showToast]
   );
 
   const handleDeletePromoApplication = useCallback(
@@ -1248,8 +1557,8 @@ export default function App() {
     try {
       const data = await fetchAdminDashboardData();
       if (Array.isArray(data.jobs)) {
-        jobsRef.current = data.jobs;
-        setJobs(data.jobs);
+        legacyJobsRef.current = data.jobs;
+        mergeAllJobs();
       }
       if (Array.isArray(data.promoApplications)) {
         setPromoApplications(data.promoApplications);
@@ -1270,7 +1579,7 @@ export default function App() {
     } catch {
       // Keep loaded view
     }
-  }, []);
+  }, [mergeAllJobs]);
 
   const safeJobs = Array.isArray(jobs) ? jobs : [];
   const activeSendOfferJob =
@@ -1332,7 +1641,9 @@ export default function App() {
             onOpenSendOffer={(job) => {
               if (!job.isDemo) setSendOfferJobId(job.id);
             }}
-            onOpenViewOffers={(job) => setViewOffersJobId(job.id)}
+            onOpenViewOffers={(job) => {
+              void handleOpenViewOffers(job);
+            }}
             onOpenLightbox={handleOpenLightbox}
             onRenewJob={(jobId) => handleRenewJob(jobId)}
             onBackHome={handleBackHome}
@@ -1366,7 +1677,9 @@ export default function App() {
               onOpenSendOffer={(job) => {
                 if (!job.isDemo) setSendOfferJobId(job.id);
               }}
-              onOpenViewOffers={(job) => setViewOffersJobId(job.id)}
+              onOpenViewOffers={(job) => {
+                void handleOpenViewOffers(job);
+              }}
               onOpenLightbox={handleOpenLightbox}
               onRenewJob={(jobId) => handleRenewJob(jobId)}
               onScrollToPublish={() => handlePublishFocus()}
@@ -1417,11 +1730,17 @@ export default function App() {
       {activeViewOffersJob && (
         <ViewOffersModal
           job={activeViewOffersJob}
-          onClose={() => setViewOffersJobId(null)}
+          isLoadingOffers={loadingOffersJobId === activeViewOffersJob.id}
+          offersAccessNotice={offersAccessNotice}
+          onClose={() => {
+            setViewOffersJobId(null);
+            setOffersAccessNotice(null);
+          }}
           onAcceptOffer={handleAcceptOffer}
           onSwitchToSendOffer={(job) => {
             if (job.isDemo) return;
             setViewOffersJobId(null);
+            setOffersAccessNotice(null);
             setSendOfferJobId(job.id);
           }}
         />
@@ -1435,7 +1754,9 @@ export default function App() {
               ? safeJobs.filter(
                   (j) =>
                     !j.isDemo &&
-                    (j.ownerId === currentUser.id ||
+                    (j.authorUid === currentUser.id ||
+                      j.ownerId === currentUser.id ||
+                      (firebaseUid && j.authorUid === firebaseUid) ||
                       (currentUser.email &&
                         j.ownerEmail?.toLowerCase() ===
                           currentUser.email.toLowerCase()))
@@ -1516,13 +1837,19 @@ export default function App() {
           onActivateProUser={handleActivateProUser}
           onDeleteRegisteredUser={handleDeleteRegisteredUser}
           onSaveSettings={(newSettings) => {
+            void saveSiteSettingsInFirestore(newSettings).catch(() => {});
             void saveSettingsAsAdmin(newSettings)
               .then((res) => {
                 setSiteSettings(res.settings);
-                showToast('Naslov i podnaslov su uspešno ažurirani na serveru.');
+                showToast('Naslov i podnaslov su uspešno ažurirani.');
               })
               .catch(() => {
-                showToast('Ažuriranje podešavanja nije uspelo.');
+                if (isFirebaseAdminUser()) {
+                  setSiteSettings(newSettings);
+                  showToast('Naslov i podnaslov su uspešno ažurirani u bazi.');
+                } else {
+                  showToast('Ažuriranje podešavanja nije uspelo.');
+                }
               });
           }}
         />

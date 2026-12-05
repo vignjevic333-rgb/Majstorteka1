@@ -7,7 +7,6 @@ import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth as getFirebaseAdminAuth } from 'firebase-admin/auth';
-import { createServer as createViteServer } from 'vite';
 import {
   CATEGORIES,
   DEFAULT_SITE_SETTINGS,
@@ -1563,6 +1562,7 @@ async function startServer() {
 
   // Vite dev middleware OR static production build
   if (!IS_PROD) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

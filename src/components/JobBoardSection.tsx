@@ -284,7 +284,9 @@ export const JobBoardSection: React.FC<JobBoardSectionProps> = ({
               const canRenew =
                 isExpiringSoon &&
                 Boolean(onRenewJob) &&
-                (!job.ownerId || currentUser?.id === job.ownerId);
+                ((!job.ownerId && !job.authorUid) ||
+                  currentUser?.id === job.ownerId ||
+                  currentUser?.id === job.authorUid);
               return (
                 <article
                   key={job.id}
@@ -441,7 +443,7 @@ export const JobBoardSection: React.FC<JobBoardSectionProps> = ({
                         <span className="tabular-nums">
                           {isDemo
                             ? `Primer ponuda (${job.offers.length})`
-                            : `Pogledaj ponude (${job.offers.length})`}
+                            : `Pogledaj ponude (${Math.max(job.offersCount ?? 0, job.offers.length)})`}
                         </span>
                       </button>
 

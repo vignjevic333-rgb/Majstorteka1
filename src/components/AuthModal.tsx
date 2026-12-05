@@ -34,6 +34,10 @@ import {
   completeGoogleRegistrationOnServer,
 } from '../utils/api';
 import {
+  fetchUserProfileFromFirestore,
+  syncUserProfileToFirestore,
+} from '../utils/firestoreJobs';
+import {
   submitToWeb3Forms,
   SUCCESS_FORM_MESSAGE,
 } from '../utils/web3forms';
@@ -96,7 +100,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onLogout,
 }) => {
   const [activeTab, setActiveTab] = useState<'register' | 'pin'>(
-    currentUser?.isPro ? 'pin' : 'register'
+    currentUser?.isPro && !noticeMessage ? 'pin' : 'register'
   );
 
   // Tab 1: Brza registracija
@@ -156,22 +160,45 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       const result = await authenticateWithGoogleOnServer(idToken);
 
       if (result.exists) {
-        // Postojeći korisnik: odmah uloguj i zatvori prozor bez ponovnog unosa podataka
+        // Postojeći korisnik: odmah uloguj, sinhronizuj u Firestore i zatvori prozor
+        void syncUserProfileToFirestore(result.user).catch(() => {});
         setIsGoogleLoading(false);
         onGoogleAuthSuccess(result.user, false);
         return;
       }
 
+      const existingFsProfile = await fetchUserProfileFromFirestore(
+        credential.user.uid
+      ).catch(() => null);
+
+      if (
+        existingFsProfile &&
+        existingFsProfile.city.trim().length >= 2 &&
+        existingFsProfile.phone.trim().length >= 6
+      ) {
+        setIsGoogleLoading(false);
+        onGoogleAuthSuccess(existingFsProfile, false);
+        return;
+      }
+
+      const googleProfile =
+        'googleProfile' in result
+          ? result.googleProfile
+          : {
+              email: credential.user.email || '',
+              name: credential.user.displayName || 'Korisnik',
+            };
+
       // Novi korisnik: prikaži samo kratak korak za grad i broj telefona (ime i e-mail su već sa Google-a)
       setGooglePendingProfile({
-        email: result.googleProfile.email,
-        name: result.googleProfile.name,
+        email: googleProfile.email,
+        name: googleProfile.name,
         idToken,
       });
       setAuthMethod('google');
       setActiveTab('register');
-      setCity('');
-      setPhone('');
+      setCity(currentUser?.city || '');
+      setPhone(currentUser?.phone || '');
       setIsGoogleLoading(false);
       window.setTimeout(() => phoneInputRef.current?.focus(), 60);
     } catch (err: unknown) {
@@ -217,8 +244,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setRegError('Unesite naziv vaše firme ili agencije.');
       return;
     }
-    if (!trimmedCity) {
-      setRegError('Unesite grad ili mesto.');
+    if (trimmedCity.length < 2) {
+      setRegError('Unesite grad ili mesto (najmanje 2 slova).');
       return;
     }
     if (!normalizePhoneToInternational(trimmedPhone)) {
@@ -244,6 +271,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         pib: accountType === 'firma' ? trimmedPib || undefined : undefined,
         wantsNotifications,
       });
+
+      void syncUserProfileToFirestore(res.user).catch(() => {});
 
       void submitToWeb3Forms({
         tip_forme: 'Registracija korisnika putem Google naloga na Majstorteci',
@@ -434,7 +463,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         </div>
 
         {/* Auth required notice banner */}
-        {!currentUser && noticeMessage && (
+        {noticeMessage && (
           <div
             role="alert"
             className="px-6 py-3 bg-amber-50 border-b border-amber-200 flex items-start gap-2.5 text-xs sm:text-sm font-medium text-amber-950"
