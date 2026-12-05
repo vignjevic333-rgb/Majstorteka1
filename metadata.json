@@ -1,0 +1,6 @@
+{
+  "name": "Poslomat",
+  "description": "Platforma za sve vrste malih poslova, usluga i pomoći u svakodnevnom životu u Srbiji — objavi šta ti treba i dobij ponude u dinarima.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
