@@ -280,7 +280,7 @@ export default function App() {
   } | null>(null);
 
   // Filters
-  const [homeBoardType, setHomeBoardType] = useState<JobBoardType>('potraznja');
+  const [homeBoardType, setHomeBoardType] = useState<JobBoardType | 'sve'>('sve');
   const [selectedCity, setSelectedCity] = useState<string>('');
   const [selectedCategory, setSelectedCategory] = useState<CategoryId | 'sve'>(
     initialRoute.category
@@ -1192,7 +1192,7 @@ export default function App() {
         ];
       }
       mergeAllJobs();
-      setHomeBoardType(targetBoard);
+      setHomeBoardType('sve');
       setSelectedCity('');
       setSelectedCategory('sve');
       setJobsRefreshVersion((v) => v + 1);
@@ -1212,12 +1212,11 @@ export default function App() {
       setSelectedCity('');
       setJobsRefreshVersion((v) => v + 1);
 
-      if (mode === 'category' || targetBoard === 'ponuda') {
+      if (mode === 'category') {
         const prefix = targetBoard === 'ponuda' ? '#ponuda-majstora' : '#potraznja';
-        const targetHash =
-          mode === 'category' ? `${prefix}/${job.category}` : prefix;
+        const targetHash = `${prefix}/${job.category}`;
         setActivePage(targetBoard === 'ponuda' ? 'providers' : 'jobs');
-        setSelectedCategory(mode === 'category' ? job.category : 'sve');
+        setSelectedCategory(job.category);
         lastSectionIdRef.current = null;
         if (window.location.hash !== targetHash) {
           window.history.pushState(null, '', buildUrlWithHash(targetHash));
@@ -1227,6 +1226,7 @@ export default function App() {
       }
 
       setActivePage('home');
+      setHomeBoardType('sve');
       setSelectedCategory('sve');
       lastSectionIdRef.current = 'aktivni-oglasi';
       window.setTimeout(() => {
@@ -1487,7 +1487,7 @@ export default function App() {
           ];
         }
         mergeAllJobs();
-        setHomeBoardType(createdJob.boardType || 'potraznja');
+        setHomeBoardType('sve');
         setSelectedCity('');
         setSelectedCategory('sve');
         setJobsRefreshVersion((v) => v + 1);

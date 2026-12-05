@@ -65,6 +65,12 @@
             "ostali-poslovi"
           ]
         },
+        "subcategory": {
+          "type": "string",
+          "description": "Naziv izabrane potkategorije posla ili usluge.",
+          "minLength": 2,
+          "maxLength": 120
+        },
         "contact": {
           "type": "string",
           "description": "Prikazano ime oglašivača ili naziv firme.",

@@ -167,6 +167,10 @@ function docToJobPost(docId: string, data: Record<string, unknown>): JobPost {
         ? data.municipality
         : undefined,
     category: data.category as JobPost['category'],
+    subcategory:
+      typeof data.subcategory === 'string' && data.subcategory.trim()
+        ? data.subcategory.trim()
+        : undefined,
     contact: typeof data.contact === 'string' ? data.contact : '',
     phone: typeof data.phone === 'string' ? data.phone : undefined,
     budgetRsd:
@@ -407,7 +411,16 @@ export async function createJobInFirestore(
   }
 
   const expiresAt = computeAdExpiresAt();
-  const boardType = jobData.boardType === 'ponuda' ? 'ponuda' : 'potraznja';
+  if (jobData.boardType !== 'potraznja' && jobData.boardType !== 'ponuda') {
+    throw new Error(
+      'Obavezno izaberite da li tražite majstora/pomoć ili nudite usluge kao majstor ili firma.'
+    );
+  }
+  const boardType = jobData.boardType;
+  const subcategory = (jobData.subcategory || '').trim().slice(0, 120);
+  if (subcategory.length < 2) {
+    throw new Error('Obavezno izaberite potkategoriju posla ili usluge.');
+  }
   const adminFlag = isFirebaseAdminUser();
 
   const sanitizedImages = Array.isArray(jobData.images)
@@ -426,6 +439,7 @@ export async function createJobInFirestore(
     description,
     city,
     category: jobData.category,
+    subcategory,
     contact,
     phone: normalizedPhone,
     boardType,
@@ -482,6 +496,7 @@ export async function createJobInFirestore(
     city,
     municipality: municipality || undefined,
     category: jobData.category,
+    subcategory,
     contact,
     phone: normalizedPhone,
     budgetRsd: payload.budgetRsd as number | null,

@@ -90,6 +90,7 @@ service cloud.firestore {
           'city',
           'municipality',
           'category',
+          'subcategory',
           'contact',
           'phone',
           'budgetRsd',
@@ -114,6 +115,7 @@ service cloud.firestore {
         data.description is string && data.description.size() >= 10 && data.description.size() <= 3000 &&
         data.city is string && data.city.size() >= 2 && data.city.size() <= 100 &&
         isValidCategory(data.category) &&
+        (!('subcategory' in data) || (data.subcategory is string && data.subcategory.size() >= 2 && data.subcategory.size() <= 120)) &&
         data.contact is string && data.contact.size() >= 2 && data.contact.size() <= 120 &&
         data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 24 && data.phone.matches('^\\+[0-9]{8,15}$') &&
         data.boardType in ['potraznja', 'ponuda'] &&
@@ -290,6 +292,7 @@ service cloud.firestore {
       allow create: if isVerifiedUser() &&
         isValidId(jobId) &&
         isValidJobAd(incoming()) &&
+        'subcategory' in incoming() &&
         incoming().id == jobId &&
         incoming().authorUid == request.auth.uid &&
         incoming().status == 'active' &&
@@ -317,6 +320,8 @@ service cloud.firestore {
               'city',
               'municipality',
               'category',
+              'subcategory',
+              'boardType',
               'contact',
               'phone',
               'budgetRsd',

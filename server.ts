@@ -386,6 +386,8 @@ function validateAndCreateJob(
   const municipality =
     typeof body.municipality === 'string' ? body.municipality.trim() : '';
   const category = typeof body.category === 'string' ? body.category.trim() : '';
+  const subcategory =
+    typeof body.subcategory === 'string' ? body.subcategory.trim().slice(0, 120) : '';
   const contact = typeof body.contact === 'string' ? body.contact.trim() : '';
   const phoneRaw = typeof body.phone === 'string' ? body.phone.trim() : '';
   const boardTypeRaw =
@@ -447,6 +449,7 @@ function validateAndCreateJob(
     city,
     municipality: municipality ? municipality.slice(0, 100) : undefined,
     category: category as CategoryId,
+    subcategory: subcategory || undefined,
     contact,
     phone: normalizedPhone,
     budgetRsd,
@@ -1301,6 +1304,10 @@ async function startServer() {
           ? job.contact.trim().slice(0, 120)
           : ownerName;
       const boardType = job.boardType === 'ponuda' ? 'ponuda' : 'potraznja';
+      const subcategory =
+        typeof job.subcategory === 'string'
+          ? job.subcategory.trim().slice(0, 120)
+          : '';
       const budgetRsd =
         typeof job.budgetRsd === 'number' && Number.isFinite(job.budgetRsd)
           ? Math.round(job.budgetRsd)
@@ -1353,6 +1360,7 @@ async function startServer() {
         `Naslov: ${title}`,
         `Sekcija: ${boardLabel}`,
         `Kategorija: ${categoryName}`,
+        ...(subcategory ? [`Potkategorija: ${subcategory}`] : []),
         `Mesto: ${locationText}`,
         ...(phone ? [`Telefon za kontakt: ${phone}`] : []),
         `Budžet / cena: ${budgetText}`,
@@ -1368,6 +1376,7 @@ async function startServer() {
         `Naslov: ${title}`,
         `Sekcija: ${boardLabel}`,
         `Kategorija: ${categoryName}`,
+        ...(subcategory ? [`Potkategorija: ${subcategory}`] : []),
         `Mesto: ${locationText}`,
         `Oglašivač: ${contact} (${ownerName})`,
         `Korisnik email: ${ownerEmail}`,

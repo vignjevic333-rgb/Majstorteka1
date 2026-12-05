@@ -49,6 +49,7 @@ export interface JobPost {
   city: CityName;
   municipality?: string;
   category: CategoryId;
+  subcategory?: string;
   contact: string;
   phone?: string;
   budgetRsd?: number | null;
@@ -133,11 +134,13 @@ export interface CategoryInfo {
   id: CategoryId;
   name: string;
   description: string;
+  subcategories: string[];
 }
 
 export interface QuickTagItem {
   label: string;
   category: CategoryId;
+  subcategory: string;
   templateTitle: string;
   templateDescription: string;
 }

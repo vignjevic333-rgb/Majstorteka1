@@ -70,11 +70,13 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
   onPublishJob,
   onViewPublishedAd,
 }) => {
-  const [boardType, setBoardType] = useState<JobBoardType>('potraznja');
+  const [boardType, setBoardType] = useState<JobBoardType | null>(null);
+  const [boardValidationError, setBoardValidationError] = useState(false);
   const [description, setDescription] = useState('');
   const [city, setCity] = useState<CityName>(currentUser?.city || '');
   const [municipality, setMunicipality] = useState('');
-  const [category, setCategory] = useState<CategoryId>('sitne-popravke');
+  const [category, setCategory] = useState<CategoryId | ''>('');
+  const [subcategory, setSubcategory] = useState('');
   const [contact, setContact] = useState(
     currentUser ? currentUser.companyName || currentUser.name : ''
   );
@@ -94,6 +96,11 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
   const [isInlineGoogleLoading, setIsInlineGoogleLoading] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const boardSelectorRef = useRef<HTMLDivElement | null>(null);
+
+  const selectedCategoryObj =
+    CATEGORIES.find((c) => c.id === category) || null;
+  const availableSubcategories = selectedCategoryObj?.subcategories || [];
 
   const hasVerifiedFirebaseAuth = Boolean(
     isFirebaseVerified || firebaseAuth.currentUser?.emailVerified
@@ -102,12 +109,14 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
   useEffect(() => {
     if (preselectedCategory) {
       setCategory(preselectedCategory.id);
+      setSubcategory('');
     }
   }, [preselectedCategory]);
 
   useEffect(() => {
     if (preselectedBoard) {
       setBoardType(preselectedBoard.type);
+      setBoardValidationError(false);
     }
   }, [preselectedBoard]);
 
@@ -140,6 +149,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
     setActiveTag(label);
     setDescription(tag.templateDescription);
     setCategory(tag.category);
+    setSubcategory(tag.subcategory);
     setErrorMsg(null);
     setSuccessMsg(null);
     descriptionInputRef.current?.focus();
@@ -231,9 +241,23 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
     setErrorMsg(null);
     setSuccessMsg(null);
     setLastPublishedJob(null);
+    setBoardValidationError(false);
+
+    if (!boardType) {
+      setBoardValidationError(true);
+      setErrorMsg(
+        'Obavezno izaberite da li tražite majstora/pomoć ili nudite usluge kao majstor ili firma.'
+      );
+      boardSelectorRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+      return;
+    }
 
     const trimmedDesc = description.trim();
     const trimmedCity = city.trim();
+    const trimmedSubcategory = subcategory.trim();
     const trimmedContact = contact.trim();
     const normalizedPhone = normalizePhoneToInternational(phone);
     const trimmedEmail = (
@@ -249,6 +273,14 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
     }
     if (trimmedCity.length < 2 || trimmedCity.length > 100) {
       setErrorMsg('Unesite grad ili mesto gde je potrebna pomoć (najmanje 2 slova).');
+      return;
+    }
+    if (!category) {
+      setErrorMsg('Obavezno izaberite kategoriju posla ili usluge.');
+      return;
+    }
+    if (!trimmedSubcategory || !availableSubcategories.includes(trimmedSubcategory)) {
+      setErrorMsg('Obavezno izaberite potkategoriju za izabranu kategoriju.');
       return;
     }
     if (trimmedContact.length < 2 || trimmedContact.length > 120) {
@@ -370,6 +402,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
         city: trimmedCity,
         municipality: trimmedMunicipality,
         category,
+        subcategory: trimmedSubcategory,
         contact: trimmedContact,
         phone: normalizedPhone,
         budgetRsd: parsedBudget,
@@ -394,6 +427,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             city: trimmedCity,
             municipality: trimmedMunicipality,
             category,
+            subcategory: trimmedSubcategory,
             contact: trimmedContact,
             phone: normalizedPhone,
             budgetRsd: parsedBudget,
@@ -428,6 +462,10 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
 
       setIsSubmitting(false);
       setLastPublishedJob(createdJob);
+      setBoardType(null);
+      setBoardValidationError(false);
+      setCategory('');
+      setSubcategory('');
       setDescription('');
       setMunicipality('');
       setBudgetInput('');
@@ -655,24 +693,46 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                 </div>
               )}
 
-              <form onSubmit={handleSubmit} className="space-y-4">
-                {/* Izbor strane za objavu: Potražnja vs Ponuda majstora i firmi */}
-                <div className="space-y-2">
-                  <span className="block text-xs font-bold uppercase tracking-wider text-slate-600">
-                    Izaberi gde želiš da objaviš oglas:
-                  </span>
+              <form onSubmit={handleSubmit} noValidate className="space-y-4">
+                {/* Obavezan izbor tipa objave: Tražim majstora/pomoć vs Nudim usluge kao majstor ili firma */}
+                <div
+                  ref={boardSelectorRef}
+                  role="radiogroup"
+                  aria-label="Izaberi tip objave"
+                  aria-required="true"
+                  className={`space-y-2 rounded-xl transition-colors ${
+                    boardValidationError
+                      ? 'p-2.5 bg-red-50/70 border border-red-300'
+                      : ''
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="block text-xs font-bold uppercase tracking-wider text-slate-700">
+                      Izaberi tip objave <span className="text-orange-600">*</span>
+                    </span>
+                    <span className="text-[11px] font-medium text-slate-500">
+                      {boardType
+                        ? boardType === 'ponuda'
+                          ? 'Izabrano: Ponuda usluga'
+                          : 'Izabrano: Potražnja pomoći'
+                        : 'Obavezan izbor'}
+                    </span>
+                  </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <button
                       type="button"
+                      role="radio"
+                      aria-checked={boardType === 'potraznja'}
                       onClick={() => {
                         setBoardType('potraznja');
+                        setBoardValidationError(false);
                         setErrorMsg(null);
                         setSuccessMsg(null);
                       }}
                       className={`flex items-start gap-2.5 p-3 rounded-xl border text-left transition-all cursor-pointer ${
                         boardType === 'potraznja'
-                          ? 'bg-orange-50 border-[#F97316] ring-1 ring-[#F97316]/30'
-                          : 'bg-white border-slate-200 hover:border-slate-300'
+                          ? 'bg-orange-50 border-[#F97316] ring-2 ring-[#F97316]/30 shadow-2xs'
+                          : 'bg-white border-slate-200 hover:border-orange-300'
                       }`}
                     >
                       <Search
@@ -687,25 +747,28 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                             boardType === 'potraznja' ? 'text-slate-900' : 'text-slate-700'
                           }`}
                         >
-                          Tražim majstora / pomoć
+                          Tražim majstora/pomoć
                         </div>
                         <div className="text-[11px] text-slate-500 mt-0.5">
-                          Objavi u Potražnju
+                          Objavi u Potražnju i glavnu listu
                         </div>
                       </div>
                     </button>
 
                     <button
                       type="button"
+                      role="radio"
+                      aria-checked={boardType === 'ponuda'}
                       onClick={() => {
                         setBoardType('ponuda');
+                        setBoardValidationError(false);
                         setErrorMsg(null);
                         setSuccessMsg(null);
                       }}
                       className={`flex items-start gap-2.5 p-3 rounded-xl border text-left transition-all cursor-pointer ${
                         boardType === 'ponuda'
-                          ? 'bg-blue-50 border-[#14366E] ring-1 ring-[#14366E]/25'
-                          : 'bg-white border-slate-200 hover:border-slate-300'
+                          ? 'bg-blue-50 border-[#14366E] ring-2 ring-[#14366E]/25 shadow-2xs'
+                          : 'bg-white border-slate-200 hover:border-[#14366E]/50'
                       }`}
                     >
                       <Briefcase
@@ -723,7 +786,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                           Nudim usluge kao majstor ili firma
                         </div>
                         <div className="text-[11px] text-slate-500 mt-0.5">
-                          Objavi u Ponudu majstora
+                          Objavi u Ponudu majstora i glavnu listu
                         </div>
                       </div>
                     </button>
@@ -888,14 +951,20 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                       htmlFor="job-category"
                       className="block text-sm font-semibold text-slate-800 mb-1.5"
                     >
-                      Sekcija / kategorija posla
+                      Kategorija posla / usluge <span className="text-orange-600">*</span>
                     </label>
                     <select
                       id="job-category"
+                      required
                       value={category}
-                      onChange={(e) => setCategory(e.target.value as CategoryId)}
+                      onChange={(e) => {
+                        setCategory(e.target.value as CategoryId | '');
+                        setSubcategory('');
+                        if (errorMsg) setErrorMsg(null);
+                      }}
                       className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-[#F97316] focus:outline-none focus:ring-2 focus:ring-orange-500/20"
                     >
+                      <option value="">Izaberi kategoriju...</option>
                       {CATEGORIES.map((cat) => (
                         <option key={cat.id} value={cat.id}>
                           {cat.name}
@@ -906,28 +975,33 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
 
                   <div>
                     <label
-                      htmlFor="job-budget"
+                      htmlFor="job-subcategory"
                       className="block text-sm font-semibold text-slate-800 mb-1.5"
                     >
-                      {boardType === 'ponuda'
-                        ? 'Okvirna cena u RSD (opciono)'
-                        : 'Okvirni budžet u RSD (opciono)'}
+                      Potkategorija <span className="text-orange-600">*</span>
                     </label>
-                    <div className="relative">
-                      <input
-                        id="job-budget"
-                        type="number"
-                        min={100}
-                        step={100}
-                        value={budgetInput}
-                        onChange={(e) => setBudgetInput(e.target.value)}
-                        placeholder="Npr. 2000 (ostavi prazno za dogovor)"
-                        className="w-full rounded-lg border border-slate-300 bg-white px-3.5 pr-14 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 tabular-nums focus:border-[#F97316] focus:outline-none focus:ring-2 focus:ring-orange-500/20"
-                      />
-                      <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-500 pointer-events-none">
-                        RSD
-                      </span>
-                    </div>
+                    <select
+                      id="job-subcategory"
+                      required
+                      disabled={!category}
+                      value={subcategory}
+                      onChange={(e) => {
+                        setSubcategory(e.target.value);
+                        if (errorMsg) setErrorMsg(null);
+                      }}
+                      className="w-full rounded-lg border border-slate-300 bg-white disabled:bg-slate-100 disabled:text-slate-400 px-3.5 py-2.5 text-sm text-slate-900 focus:border-[#F97316] focus:outline-none focus:ring-2 focus:ring-orange-500/20"
+                    >
+                      <option value="">
+                        {category
+                          ? 'Izaberi potkategoriju...'
+                          : 'Prvo izaberi kategoriju'}
+                      </option>
+                      {availableSubcategories.map((sub) => (
+                        <option key={sub} value={sub}>
+                          {sub}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
 
@@ -992,34 +1066,62 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                   </div>
                 </div>
 
-                <div>
-                  <label
-                    htmlFor="job-email"
-                    className="block text-sm font-semibold text-slate-800 mb-1.5"
-                  >
-                    E-mail za potvrdu objave <span className="text-orange-600">*</span>
-                  </label>
-                  <div className="relative">
-                    <Mail
-                      className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                      aria-hidden="true"
-                    />
-                    <input
-                      id="job-email"
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => {
-                        setEmail(e.target.value);
-                        if (errorMsg) setErrorMsg(null);
-                      }}
-                      placeholder="vas.email@gmail.com"
-                      className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#F97316] focus:outline-none focus:ring-2 focus:ring-orange-500/20"
-                    />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label
+                      htmlFor="job-budget"
+                      className="block text-sm font-semibold text-slate-800 mb-1.5"
+                    >
+                      {boardType === 'ponuda'
+                        ? 'Okvirna cena u RSD (opciono)'
+                        : 'Okvirni budžet u RSD (opciono)'}
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="job-budget"
+                        type="number"
+                        min={100}
+                        step={100}
+                        value={budgetInput}
+                        onChange={(e) => setBudgetInput(e.target.value)}
+                        placeholder="Npr. 2000 (prazno = dogovor)"
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3.5 pr-14 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 tabular-nums focus:border-[#F97316] focus:outline-none focus:ring-2 focus:ring-orange-500/20"
+                      />
+                      <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-500 pointer-events-none">
+                        RSD
+                      </span>
+                    </div>
                   </div>
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    Na ovu adresu i na adresu administratora odmah šaljemo potvrdu o uspešnoj objavi oglasa.
-                  </p>
+
+                  <div>
+                    <label
+                      htmlFor="job-email"
+                      className="block text-sm font-semibold text-slate-800 mb-1.5"
+                    >
+                      E-mail za potvrdu objave <span className="text-orange-600">*</span>
+                    </label>
+                    <div className="relative">
+                      <Mail
+                        className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="job-email"
+                        type="email"
+                        required
+                        value={email}
+                        onChange={(e) => {
+                          setEmail(e.target.value);
+                          if (errorMsg) setErrorMsg(null);
+                        }}
+                        placeholder="vas.email@gmail.com"
+                        className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#F97316] focus:outline-none focus:ring-2 focus:ring-orange-500/20"
+                      />
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Potvrda objave stiže korisniku i administratoru.
+                    </p>
+                  </div>
                 </div>
 
                 {errorMsg && (
@@ -1042,7 +1144,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                         <p>{successMsg}</p>
                         {lastPublishedJob && (
                           <p className="text-xs text-emerald-700 mt-1">
-                            Vaš oglas je odmah sačuvan kao <strong>Aktivan</strong> i postavljen na vrh liste.
+                            Vaš oglas je odmah sačuvan kao <strong>Aktivan</strong> i vidljiv i na glavnoj listi i u izabranoj sekciji.
                           </p>
                         )}
                       </div>
@@ -1054,16 +1156,16 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                           onClick={() => onViewPublishedAd(lastPublishedJob, 'board')}
                           className="px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors cursor-pointer"
                         >
-                          {lastPublishedJob.boardType === 'ponuda'
-                            ? 'Pogledaj u Ponudi majstora'
-                            : 'Pogledaj na vrhu Aktivnih oglasa'}
+                          Pogledaj na glavnoj listi aktivnih oglasa
                         </button>
                         <button
                           type="button"
                           onClick={() => onViewPublishedAd(lastPublishedJob, 'category')}
                           className="px-3 py-1.5 text-xs font-semibold text-emerald-900 bg-white hover:bg-emerald-100 border border-emerald-300 rounded-md transition-colors cursor-pointer"
                         >
-                          Otvori u kategoriji
+                          {lastPublishedJob.boardType === 'ponuda'
+                            ? 'Otvori u Ponudi majstora (sekcija)'
+                            : 'Otvori u Potražnji (sekcija)'}
                         </button>
                       </div>
                     )}
@@ -1079,7 +1181,9 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                     ? 'Slanje oglasa...'
                     : boardType === 'ponuda'
                       ? 'Objavi uslugu u Ponudu majstora'
-                      : 'Objavi oglas u Potražnju'}
+                      : boardType === 'potraznja'
+                        ? 'Objavi oglas u Potražnju'
+                        : 'Objavi oglas'}
                 </button>
               </form>
 

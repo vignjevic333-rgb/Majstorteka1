@@ -76,18 +76,24 @@ export const ActiveJobsPage: React.FC<ActiveJobsPageProps> = ({
 }) => {
   const isProviderBoard = boardType === 'ponuda';
   const [searchQuery, setSearchQuery] = useState('');
+  const [selectedSubcategory, setSelectedSubcategory] = useState('');
   const [sectionDropdownOpen, setSectionDropdownOpen] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const sectionDropdownRef = useRef<HTMLDivElement | null>(null);
   const adsListTopRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    setSelectedSubcategory('');
+  }, [boardType, selectedCategory]);
+
+  useEffect(() => {
     setCurrentPage(1);
-  }, [boardType, selectedCategory, selectedCity, searchQuery]);
+  }, [boardType, selectedCategory, selectedSubcategory, selectedCity, searchQuery]);
 
   useEffect(() => {
     if (refreshNonce > 0) {
       setSearchQuery('');
+      setSelectedSubcategory('');
       setCurrentPage(1);
     }
   }, [refreshNonce]);
@@ -183,11 +189,14 @@ export const ActiveJobsPage: React.FC<ActiveJobsPageProps> = ({
       if (selectedCategory !== 'sve' && job.category !== selectedCategory) {
         return false;
       }
+      if (selectedSubcategory && (job.subcategory || '') !== selectedSubcategory) {
+        return false;
+      }
       if (q) {
         const haystack = normalizeSerbianSearch(
           `${job.title} ${job.description} ${job.city} ${
             job.municipality || ''
-          } ${categoryNameMap[job.category] || ''}`
+          } ${categoryNameMap[job.category] || ''} ${job.subcategory || ''}`
         );
         if (!haystack.includes(q)) return false;
       }
@@ -199,6 +208,7 @@ export const ActiveJobsPage: React.FC<ActiveJobsPageProps> = ({
     effectiveJobs,
     selectedCity,
     selectedCategory,
+    selectedSubcategory,
     searchQuery,
     categoryNameMap,
   ]);
@@ -224,9 +234,28 @@ export const ActiveJobsPage: React.FC<ActiveJobsPageProps> = ({
     [selectedCategory]
   );
 
+  const subcategoryCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    if (!selectedCategoryInfo) return counts;
+    for (const sub of selectedCategoryInfo.subcategories) {
+      counts[sub] = 0;
+    }
+    for (const job of effectiveJobs) {
+      if (
+        job.category === selectedCategoryInfo.id &&
+        matchesCityQuery(job.city, job.municipality, selectedCity) &&
+        job.subcategory
+      ) {
+        counts[job.subcategory] = (counts[job.subcategory] || 0) + 1;
+      }
+    }
+    return counts;
+  }, [effectiveJobs, selectedCategoryInfo, selectedCity]);
+
   const hasActiveFilters =
     selectedCity.trim() !== '' ||
     selectedCategory !== 'sve' ||
+    selectedSubcategory !== '' ||
     searchQuery.trim() !== '';
 
   // Paginacija (maksimalno 10 oglasa po stranici)
@@ -246,6 +275,7 @@ export const ActiveJobsPage: React.FC<ActiveJobsPageProps> = ({
   const handleResetFilters = () => {
     onCityChange('');
     onCategoryChange('sve');
+    setSelectedSubcategory('');
     setSearchQuery('');
     setSectionDropdownOpen(false);
     setCurrentPage(1);
@@ -253,6 +283,7 @@ export const ActiveJobsPage: React.FC<ActiveJobsPageProps> = ({
 
   const handleBackToAllSections = () => {
     onCategoryChange('sve');
+    setSelectedSubcategory('');
     setSearchQuery('');
     setCurrentPage(1);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -294,7 +325,10 @@ export const ActiveJobsPage: React.FC<ActiveJobsPageProps> = ({
                 {job.municipality ? `, ${job.municipality}` : ''}
               </span>
               <span aria-hidden="true">·</span>
-              <span>{categoryNameMap[job.category] || 'Ostalo'}</span>
+              <span>
+                {categoryNameMap[job.category] || 'Ostalo'}
+                {job.subcategory ? ` · ${job.subcategory}` : ''}
+              </span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">
                 {formatRelativeSerbianTime(job.createdAt)}
@@ -302,6 +336,17 @@ export const ActiveJobsPage: React.FC<ActiveJobsPageProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <span
+                className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+                  isProviderBoard
+                    ? 'bg-blue-50 text-[#14366E] border-blue-200'
+                    : 'bg-orange-50 text-[#EA580C] border-orange-200'
+                }`}
+              >
+                {isProviderBoard
+                  ? 'Nudim usluge · Majstor / Firma'
+                  : 'Tražim majstora / pomoć'}
+              </span>
               {isDemo ? (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-semibold whitespace-nowrap shrink-0">
                   <Lock className="w-3 h-3 text-slate-500" aria-hidden="true" />
@@ -653,11 +698,14 @@ export const ActiveJobsPage: React.FC<ActiveJobsPageProps> = ({
                 </div>
               </div>
 
-              {(selectedCity.trim() !== '' || searchQuery.trim() !== '') && (
+              {(selectedCity.trim() !== '' ||
+                searchQuery.trim() !== '' ||
+                selectedSubcategory !== '') && (
                 <button
                   type="button"
                   onClick={() => {
                     onCityChange('');
+                    setSelectedSubcategory('');
                     setSearchQuery('');
                   }}
                   className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-semibold text-orange-700 bg-orange-50 hover:bg-orange-100 border border-orange-200 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
@@ -667,6 +715,53 @@ export const ActiveJobsPage: React.FC<ActiveJobsPageProps> = ({
                 </button>
               )}
             </div>
+
+            {/* Filter po potkategorijama izabrane sekcije */}
+            {selectedCategoryInfo.subcategories.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-slate-600">
+                  Filtriraj po potkategoriji:
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSubcategory('')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                      selectedSubcategory === ''
+                        ? isProviderBoard
+                          ? 'bg-[#14366E] text-white border-[#14366E]'
+                          : 'bg-[#F97316] text-white border-[#F97316]'
+                        : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    Sve potkategorije
+                  </button>
+                  {selectedCategoryInfo.subcategories.map((sub) => {
+                    const count = subcategoryCounts[sub] || 0;
+                    const active = selectedSubcategory === sub;
+                    return (
+                      <button
+                        key={sub}
+                        type="button"
+                        onClick={() =>
+                          setSelectedSubcategory(active ? '' : sub)
+                        }
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                          active
+                            ? isProviderBoard
+                              ? 'bg-[#14366E] text-white border-[#14366E]'
+                              : 'bg-[#F97316] text-white border-[#F97316]'
+                            : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
+                        }`}
+                      >
+                        {sub}
+                        {count > 0 ? ` (${count})` : ''}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         </section>
 

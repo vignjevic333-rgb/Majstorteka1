@@ -103,108 +103,245 @@ export const CATEGORIES: CategoryInfo[] = [
     name: 'Čelične konstrukcije, bravari i zavarivači',
     description:
       'Izrada i montaža hala, nadstrešnica, metalnih kapija, ograda, gelendera i zavarivanje.',
+    subcategories: [
+      'Izrada i montaža čeličnih hala',
+      'Metalne nadstrešnice i tende',
+      'Klizne i krilne metalne kapije',
+      'Ograde, gelenderi i stepeništa',
+      'Bravarske popravke i zavarivanje',
+      'Ostali bravarski radovi',
+    ],
   },
   {
     id: 'limari-krovopokrivaci',
     name: 'Limari i krovopokrivači',
     description:
       'Postavljanje i sanacija krovova, oluka, snegobrana, opšivanje dimnjaka i limeni pokrivači.',
+    subcategories: [
+      'Postavljanje i zamena oluka',
+      'Sanacija i pokrivanje krovova',
+      'Opšivanje dimnjaka i okapnice',
+      'Ugradnja snegobrana',
+      'Limeni krovni pokrivači',
+      'Ostali limarski radovi',
+    ],
   },
   {
     id: 'beton-zidari',
     name: 'Beton, behaton, zidari i zemljani radovi',
     description:
       'Betoniranje staza i ploča, ugradnja behatona, zidanje, kopanje temelja i ravnanje terena.',
+    subcategories: [
+      'Postavljanje behaton ploča',
+      'Betoniranje staza, dvorišta i ploča',
+      'Zidanje i šalovanje',
+      'Kopanje temelja i zemljani radovi',
+      'Ravnanje i priprema terena',
+      'Ostali zidarski radovi',
+    ],
   },
   {
     id: 'fasaderi-izolacija',
     name: 'Fasaderi i izolacija',
     description:
       'Postavljanje stiropora, kamene vune, bavalita, termo i hidroizolacija kuća i terasa.',
+    subcategories: [
+      'Demit fasada (stiropor)',
+      'Fasada od kamene vune',
+      'Bavalit i završni fasadni slojevi',
+      'Hidroizolacija terasa, krovova i kupatila',
+      'Popravka i krečenje fasade',
+      'Ostala izolacija',
+    ],
   },
   {
     id: 'moleri-gipsari',
     name: 'Moleri i gipsari',
     description:
       'Krečenje, gletovanje, spušteni plafoni, pregradni rigips zidovi i dekorativne tehnike.',
+    subcategories: [
+      'Krečenje stanova i kuća',
+      'Gletovanje zidova i plafona',
+      'Spušteni plafoni i rigips radovi',
+      'Pregradni gipsani zidovi',
+      'Dekorativne zidne tehnike',
+      'Ostali molerski radovi',
+    ],
   },
   {
     id: 'keramicari-podopolagaci',
     name: 'Keramičari i podopolagači (parket, laminat)',
     description:
       'Lepljenje pločica, postavljanje laminata, hoblovanje i lakiranje parketa i lajsni.',
+    subcategories: [
+      'Lepljenje keramičkih pločica',
+      'Postavljanje laminata i vinila',
+      'Postavljanje i hoblovanje parketa',
+      'Postavljanje podnih lajsni',
+      'Nivelacija podloge i hidroizolacija',
+      'Ostali podopolagački radovi',
+    ],
   },
   {
     id: 'vodoinstalateri-grejanje',
     name: 'Vodoinstalateri i grejanje',
     description:
       'Zamena cevi, ventila, slavina, bojlera, sanitarija, kotlova i radijatorskog grejanja.',
+    subcategories: [
+      'Hitne popravke cevi i ventila',
+      'Zamena slavina, sifona i sanitarija',
+      'Ugradnja i servis bojlera',
+      'Odgušenje kanalizacije i odvoda',
+      'Centralno, podno i radijatorsko grejanje',
+      'Ostale vodoinstalaterske usluge',
+    ],
   },
   {
     id: 'elektricari-klime',
     name: 'Električari i klima uređaji',
     description:
       'Elektroinstalacije, table sa osiguračima, rasveta, ugradnja i servis klima uređaja.',
+    subcategories: [
+      'Elektroinstalacije i razvodne table',
+      'Zamena utičnica, prekidača i osigurača',
+      'Postavljanje rasvete i lustera',
+      'Ugradnja klima uređaja',
+      'Servis i čišćenje klima uređaja',
+      'Ostali elektro radovi',
+    ],
   },
   {
     id: 'stolari-namestaj',
     name: 'Stolari, PVC/ALU stolarija i montaža nameštaja',
     description:
       'Izrada i popravka nameštaja, podešavanje i ugradnja PVC/ALU prozora, vrata i roletni.',
+    subcategories: [
+      'Montaža i sklapanje nameštaja',
+      'Izrada nameštaja po meri',
+      'Ugradnja i štelovanje PVC/ALU prozora',
+      'Ugradnja i popravka sobnih i ulaznih vrata',
+      'Roletne, venecijaneri i komarnici',
+      'Ostali stolarski radovi',
+    ],
   },
   {
     id: 'uredjenje-doma',
     name: 'Uređenje doma',
     description:
       'Unutrašnji dizajn, stilizovanje prostora, odabir dekorativnih detalja i planiranje rasporeda nameštaja.',
+    subcategories: [
+      'Idejno rešenje i dizajn enterijera',
+      'Planiranje rasporeda nameštaja',
+      'Stilizovanje prostora i odabir boja',
+      'Dekorativni detalji i rasveta',
+      'Ostalo uređenje doma',
+    ],
   },
   {
     id: 'sitne-popravke',
     name: 'Sitne kućne popravke (kućni majstor)',
     description:
       'Kačenje ogledala, slika, polica, televizora, garnišni, zamena brava, kvaka i šarki.',
+    subcategories: [
+      'Kačenje ogledala, slika i polica',
+      'Montaža TV nosača i garnišni',
+      'Zamena brava, kvaka i šarki',
+      'Popravka nameštaja i kućnih sitnica',
+      'Ostale sitne popravke',
+    ],
   },
   {
     id: 'slep-prevoz',
     name: 'Šlep služba, kombi i kamionski prevoz',
     description:
       'Šlepanje vozila 0–24h, prevoz robe, bele tehnike, nameštaja i građevinskog materijala.',
+    subcategories: [
+      'Šlep služba 0–24h',
+      'Kombi prevoz nameštaja i bele tehnike',
+      'Kamionski prevoz robe i materijala',
+      'Auto-mehaničar i pomoć na putu',
+      'Ostale usluge prevoza',
+    ],
   },
   {
     id: 'selidbe-fizicki-poslovi',
     name: 'Selidbe, utovar i fizički poslovi',
     description:
       'Pakovanje stvari u kutije, nošenje teškog nameštaja, utovar, istovar, rušenje i šut.',
+    subcategories: [
+      'Pakovanje stvari u kutije',
+      'Nošenje nameštaja i bele tehnike',
+      'Utovar i istovar robe',
+      'Rušenje i iznošenje šuta',
+      'Ostali fizički poslovi',
+    ],
   },
   {
     id: 'dvoriste-imanje',
     name: 'Dvorište, košenje trave i održavanje imanja',
     description:
       'Košenje i trimerisanje, orezivanje voća i žive ograde, cepanje drva i pranje dvorišta.',
+    subcategories: [
+      'Košenje trave i trimerisanje',
+      'Orezivanje voća i žive ograde',
+      'Cepanje i slaganje ogrevnog drva',
+      'Pranje dvorišta, staza i fasada',
+      'Čišćenje snega i uređenje imanja',
+      'Ostali dvorišni poslovi',
+    ],
   },
   {
     id: 'ciscenje-pranje',
     name: 'Čišćenje i dubinsko pranje',
     description:
       'Generalno čišćenje stanova i lokala, dubinsko pranje garnitura, tepiha i automobila.',
+    subcategories: [
+      'Generalno čišćenje stanova i kuća',
+      'Čišćenje poslovnih prostora i lokala',
+      'Dubinsko pranje nameštaja i dušeka',
+      'Dubinsko pranje tepiha i automobila',
+      'Pranje prozora i terasa',
+      'Ostale usluge čišćenja',
+    ],
   },
   {
     id: 'kucni-ljubimci',
     name: 'Kućni ljubimci, šetanje pasa i čuvanje',
     description:
       'Šetanje pasa, hranjenje, obilazak i čuvanje kućnih ljubimaca dok ste na putu ili poslu.',
+    subcategories: [
+      'Šetanje pasa',
+      'Čuvanje i obilazak kućnih ljubimaca',
+      'Hranjenje ljubimaca dok ste na putu',
+      'Prevoz ili pratnja kod veterinara',
+      'Ostala briga o ljubimcima',
+    ],
   },
   {
     id: 'nabavka-pomoc-ostalo',
     name: 'Nabavka, dostava, pomoć starijima i ostale usluge',
     description:
       'Odlazak u prodavnicu, apoteku i poštu, pomoć starijima, časovi i ostali praktični poslovi.',
+    subcategories: [
+      'Nabavka u prodavnici i na pijaci',
+      'Odlazak u apoteku, poštu i banku',
+      'Pomoć starijim osobama',
+      'Privatni časovi i podučavanje',
+      'Čuvanje dece i pomoć u kući',
+      'Ostale praktične usluge',
+    ],
   },
   {
     id: 'ostali-poslovi',
     name: 'Ostali poslovi i posebne usluge',
     description:
       'Sve ostale vrste radova, pomoći i usluga koje nisu navedene u prethodnim sekcijama.',
+    subcategories: [
+      'Posebni zanatski i tehnički radovi',
+      'Pomoć oko proslava i događaja',
+      'Sezonski i povremeni poslovi',
+      'Ostale usluge po dogovoru',
+    ],
   },
 ];
 
@@ -222,6 +359,7 @@ export const QUICK_TAGS: QuickTagItem[] = [
   {
     label: 'Čelična kapija / nadstrešnica',
     category: 'celicne-konstrukcije',
+    subcategory: 'Metalne nadstrešnice i tende',
     templateTitle: 'Izrada i montaža metalne nadstrešnice ili kapije',
     templateDescription:
       'Potreban bravar/zavarivač za izradu i montažu metalne nadstrešnice dimenzija oko 4x3m uz farbanje konstrukcije.',
@@ -229,6 +367,7 @@ export const QUICK_TAGS: QuickTagItem[] = [
   {
     label: 'Sitne kućne popravke',
     category: 'sitne-popravke',
+    subcategory: 'Kačenje ogledala, slika i polica',
     templateTitle: 'Kačenje ogledala i dve zidne police u hodniku',
     templateDescription:
       'Potrebno bušenje zidova, kačenje većeg ogledala i dve police, kao i podešavanje šarki na kuhinjskom elementu.',
@@ -236,6 +375,7 @@ export const QUICK_TAGS: QuickTagItem[] = [
   {
     label: 'Molerski radovi',
     category: 'moleri-gipsari',
+    subcategory: 'Krečenje stanova i kuća',
     templateTitle: 'Krečenje dve sobe i hodnika u belu boju',
     templateDescription:
       'Potrebno gletovanje manjih oštećenja i krečenje stana površine oko 50 kvadrata u dve ruke.',
@@ -243,6 +383,7 @@ export const QUICK_TAGS: QuickTagItem[] = [
   {
     label: 'Šetanje psa',
     category: 'kucni-ljubimci',
+    subcategory: 'Šetanje pasa',
     templateTitle: 'Šetanje psa u popodnevnim satima',
     templateDescription:
       'Potrebno šetanje psa u trajanju od 45 minuta oko 17h u blizini parka. Pas je miran i naviknut na povodac.',
@@ -250,6 +391,7 @@ export const QUICK_TAGS: QuickTagItem[] = [
   {
     label: 'Selidba i utovar',
     category: 'selidbe-fizicki-poslovi',
+    subcategory: 'Pakovanje stvari u kutije',
     templateTitle: 'Pomoć pri pakovanju kutija i nošenju stvari',
     templateDescription:
       'Potrebna pomoć za pakovanje stvari u kutije i spuštanje lakših komada nameštaja iz stana na drugom spratu.',
@@ -257,6 +399,7 @@ export const QUICK_TAGS: QuickTagItem[] = [
   {
     label: 'Čišćenje stana',
     category: 'ciscenje-pranje',
+    subcategory: 'Generalno čišćenje stanova i kuća',
     templateTitle: 'Čišćenje stana i pranje prozora',
     templateDescription:
       'Potrebno detaljno čišćenje jednosobnog stana (kupatilo, kuhinja, usisavanje i pranje prozora). Sredstva su obezbeđena.',
@@ -284,6 +427,7 @@ export const INITIAL_JOBS: JobPost[] = [
     city: 'Beograd',
     municipality: 'Vračar / Palilula',
     category: 'kucni-ljubimci',
+    subcategory: 'Šetanje pasa',
     contact: 'Milica K.',
     budgetRsd: 1200,
     createdAt: minutesAgo(22),
@@ -321,6 +465,7 @@ export const INITIAL_JOBS: JobPost[] = [
     city: 'Novi Sad',
     municipality: 'Grbavica',
     category: 'sitne-popravke',
+    subcategory: 'Kačenje ogledala, slika i polica',
     contact: 'Nemanja S.',
     budgetRsd: 2500,
     images: ['/src/assets/images/demo_wall_mirror_1796308219445.jpg'],
@@ -359,6 +504,7 @@ export const INITIAL_JOBS: JobPost[] = [
     city: 'Beograd',
     municipality: 'Novi Beograd',
     category: 'nabavka-pomoc-ostalo',
+    subcategory: 'Nabavka u prodavnici i na pijaci',
     contact: 'Gordana M.',
     budgetRsd: null,
     createdAt: minutesAgo(140),
@@ -385,6 +531,7 @@ export const INITIAL_JOBS: JobPost[] = [
     city: 'Niš',
     municipality: 'Medijana',
     category: 'selidbe-fizicki-poslovi',
+    subcategory: 'Pakovanje stvari u kutije',
     contact: 'Jelena V.',
     budgetRsd: 4000,
     createdAt: minutesAgo(230),
@@ -422,6 +569,7 @@ export const INITIAL_JOBS: JobPost[] = [
     city: 'Beograd',
     municipality: 'Zvezdara',
     category: 'ciscenje-pranje',
+    subcategory: 'Generalno čišćenje stanova i kuća',
     contact: 'Vladimir R.',
     budgetRsd: 5500,
     createdAt: minutesAgo(320),
@@ -448,6 +596,7 @@ export const INITIAL_JOBS: JobPost[] = [
     city: 'Beograd',
     municipality: 'Zemun / Altina',
     category: 'celicne-konstrukcije',
+    subcategory: 'Klizne i krilne metalne kapije',
     contact: 'Dejan T.',
     budgetRsd: 48000,
     createdAt: minutesAgo(410),
@@ -485,6 +634,7 @@ export const INITIAL_JOBS: JobPost[] = [
     city: 'Novi Sad',
     municipality: 'Klisa',
     category: 'limari-krovopokrivaci',
+    subcategory: 'Postavljanje i zamena oluka',
     contact: 'Svetlana P.',
     budgetRsd: 22000,
     createdAt: minutesAgo(520),
@@ -511,6 +661,7 @@ export const INITIAL_JOBS: JobPost[] = [
     city: 'Kragujevac',
     municipality: 'Aerodrom',
     category: 'beton-zidari',
+    subcategory: 'Postavljanje behaton ploča',
     contact: 'Miodrag Ž.',
     budgetRsd: 54000,
     images: ['/src/assets/images/demo_yard_pavers_1796308220149.jpg'],
@@ -542,6 +693,7 @@ export const INITIAL_JOBS: JobPost[] = [
     city: 'Beograd',
     municipality: 'Zemun / cela Srbija',
     category: 'celicne-konstrukcije',
+    subcategory: 'Klizne i krilne metalne kapije',
     contact: 'Bravarija Kovačević d.o.o. (Primer)',
     budgetRsd: null,
     images: ['/src/assets/images/demo_steel_gate_1796308220682.jpg'],
@@ -560,6 +712,7 @@ export const INITIAL_JOBS: JobPost[] = [
     city: 'Novi Sad',
     municipality: 'Liman / Grbavica',
     category: 'moleri-gipsari',
+    subcategory: 'Krečenje stanova i kuća',
     contact: 'Milan J. — Beli Zid (Primer)',
     budgetRsd: null,
     images: ['/src/assets/images/demo_painter_room_1796308219269.jpg'],
@@ -578,6 +731,7 @@ export const INITIAL_JOBS: JobPost[] = [
     city: 'Niš',
     municipality: 'Medijana / okolina',
     category: 'slep-prevoz',
+    subcategory: 'Šlep služba 0–24h',
     contact: 'Auto-prevoz Brza Pomoć (Primer)',
     budgetRsd: 3500,
     images: ['/src/assets/images/demo_tow_truck_1796308220103.jpg'],
