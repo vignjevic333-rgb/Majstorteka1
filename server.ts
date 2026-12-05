@@ -1235,6 +1235,211 @@ async function startServer() {
     });
   });
 
+  // Dual email confirmation endpoint (admin + user) for published ads
+  app.post(
+    '/api/notifications/ad-published',
+    async (req: Request, res: Response) => {
+      const authCtx = getSessionFromRequest(req);
+      const body = req.body as Record<string, unknown>;
+      const firebaseIdToken =
+        typeof body.firebaseIdToken === 'string'
+          ? body.firebaseIdToken.trim()
+          : '';
+
+      let verifiedEmail = authCtx?.user?.email || '';
+      if (!authCtx?.user && firebaseIdToken) {
+        try {
+          const decoded = await verifyGoogleIdToken(firebaseIdToken);
+          verifiedEmail = decoded.email;
+        } catch {
+          res.status(401).json({
+            error: 'Autentifikacija za slanje email potvrde nije uspela.',
+          });
+          return;
+        }
+      } else if (!authCtx?.user && !firebaseIdToken) {
+        res.status(401).json({
+          error: 'Samo prijavljeni korisnici mogu pokrenuti slanje potvrde.',
+        });
+        return;
+      }
+
+      const ownerEmailRaw =
+        typeof body.ownerEmail === 'string' ? body.ownerEmail.trim() : '';
+      const ownerEmail = ownerEmailRaw || verifiedEmail;
+      const ownerName =
+        typeof body.ownerName === 'string'
+          ? body.ownerName.trim().slice(0, 120)
+          : 'Korisnik';
+      const categoryName =
+        typeof body.categoryName === 'string'
+          ? body.categoryName.trim().slice(0, 120)
+          : 'Ostalo';
+      const adUrl =
+        typeof body.adUrl === 'string' ? body.adUrl.trim().slice(0, 500) : '';
+      const renewUrl =
+        typeof body.renewUrl === 'string'
+          ? body.renewUrl.trim().slice(0, 500)
+          : '';
+      const job = (body.job || {}) as Record<string, unknown>;
+      const title =
+        typeof job.title === 'string' ? job.title.trim().slice(0, 160) : '';
+      const description =
+        typeof job.description === 'string'
+          ? job.description.trim().slice(0, 3000)
+          : '';
+      const city =
+        typeof job.city === 'string' ? job.city.trim().slice(0, 100) : '';
+      const municipality =
+        typeof job.municipality === 'string'
+          ? job.municipality.trim().slice(0, 100)
+          : '';
+      const phone =
+        typeof job.phone === 'string' ? job.phone.trim().slice(0, 30) : '';
+      const contact =
+        typeof job.contact === 'string'
+          ? job.contact.trim().slice(0, 120)
+          : ownerName;
+      const boardType = job.boardType === 'ponuda' ? 'ponuda' : 'potraznja';
+      const budgetRsd =
+        typeof job.budgetRsd === 'number' && Number.isFinite(job.budgetRsd)
+          ? Math.round(job.budgetRsd)
+          : null;
+
+      if (
+        !ownerEmail ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(ownerEmail) ||
+        !title ||
+        !description ||
+        !city
+      ) {
+        res.status(400).json({
+          error: 'Nedostaju obavezni podaci za slanje email potvrde.',
+        });
+        return;
+      }
+
+      const resendApiKey = process.env.RESEND_API_KEY?.trim();
+      const adminEmail = (
+        process.env.ADMIN_EMAIL?.trim() || 'vignjevic333@gmail.com'
+      ).toLowerCase();
+      const fromAddress =
+        process.env.RESEND_FROM_EMAIL?.trim() ||
+        'Majstorteka <onboarding@resend.dev>';
+      const includeAdmin = body.includeAdmin !== false;
+
+      if (!resendApiKey) {
+        res.json({
+          ok: true,
+          configured: false,
+          userSent: false,
+          adminSent: false,
+        });
+        return;
+      }
+
+      const boardLabel =
+        boardType === 'ponuda'
+          ? 'Ponuda majstora i firmi'
+          : 'Potražnja (Tražim majstora)';
+      const budgetText = budgetRsd ? `${budgetRsd} RSD` : 'Po dogovoru';
+      const locationText = `${city}${municipality ? `, ${municipality}` : ''}`;
+
+      const userText = [
+        `Poštovani/a ${ownerName},`,
+        '',
+        'Vaš oglas na platformi Majstorteka je uspešno objavljen u Firestore bazi i odmah je vidljiv na sajtu.',
+        '',
+        `Naslov: ${title}`,
+        `Sekcija: ${boardLabel}`,
+        `Kategorija: ${categoryName}`,
+        `Mesto: ${locationText}`,
+        ...(phone ? [`Telefon za kontakt: ${phone}`] : []),
+        `Budžet / cena: ${budgetText}`,
+        `Opis: ${description}`,
+        '',
+        ...(adUrl ? [`Pregled oglasa: ${adUrl}`] : []),
+        ...(renewUrl ? [`Brza obnova oglasa: ${renewUrl}`] : []),
+      ].join('\n');
+
+      const adminText = [
+        'Novi oglas je upravo objavljen na sajtu Majstorteka.',
+        '',
+        `Naslov: ${title}`,
+        `Sekcija: ${boardLabel}`,
+        `Kategorija: ${categoryName}`,
+        `Mesto: ${locationText}`,
+        `Oglašivač: ${contact} (${ownerName})`,
+        `Korisnik email: ${ownerEmail}`,
+        ...(phone ? [`Telefon: ${phone}`] : []),
+        `Budžet / cena: ${budgetText}`,
+        `Opis: ${description}`,
+        '',
+        ...(adUrl ? [`Link oglasa: ${adUrl}`] : []),
+      ].join('\n');
+
+      const sendViaResend = async (
+        to: string,
+        subject: string,
+        text: string,
+        replyTo?: string
+      ): Promise<boolean> => {
+        try {
+          const r = await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${resendApiKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              from: fromAddress,
+              to: [to],
+              subject,
+              text,
+              ...(replyTo ? { reply_to: replyTo } : {}),
+            }),
+          });
+          return r.ok;
+        } catch {
+          return false;
+        }
+      };
+
+      const shouldSendAdminSeparately =
+        includeAdmin && ownerEmail.toLowerCase() !== adminEmail;
+
+      const [userSettled, adminSettled] = await Promise.allSettled([
+        sendViaResend(
+          ownerEmail,
+          `Potvrda objave oglasa na Majstorteci: ${title}`,
+          userText
+        ),
+        shouldSendAdminSeparately
+          ? sendViaResend(
+              adminEmail,
+              `[Majstorteka Admin] Novi oglas: ${title}`,
+              adminText,
+              ownerEmail
+            )
+          : Promise.resolve(false),
+      ]);
+
+      const userSent =
+        userSettled.status === 'fulfilled' && Boolean(userSettled.value);
+      const adminSent =
+        ownerEmail.toLowerCase() === adminEmail
+          ? userSent
+          : adminSettled.status === 'fulfilled' && Boolean(adminSettled.value);
+
+      res.json({
+        ok: true,
+        configured: true,
+        userSent,
+        adminSent,
+      });
+    }
+  );
+
   // =========================================================================
   // Admin Auth & Management Endpoints
   // =========================================================================

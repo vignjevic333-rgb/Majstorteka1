@@ -1,7 +1,10 @@
+import { firebaseAuth } from '../firebase';
 import { formatRsd, JobPost, Offer } from '../types/poslomat';
+import { getUserAuthToken } from './api';
 
 const WEB3FORMS_ENDPOINT = 'https://api.web3forms.com/submit';
 const WEB3FORMS_ACCESS_KEY = '651e2346-72aa-45cc-aacb-3d4e247c81b5';
+const ADMIN_NOTIFICATION_EMAIL = 'vignjevic333@gmail.com';
 const DEFAULT_SUBJECT = 'Nova poruka sa sajta Majstorteka';
 
 export const SUCCESS_FORM_MESSAGE =
@@ -10,6 +13,12 @@ export const SUCCESS_FORM_MESSAGE =
 export interface Web3FormsResult {
   success: boolean;
   message?: string;
+}
+
+export interface AdEmailDispatchResult extends Web3FormsResult {
+  adminDispatched: boolean;
+  userDispatched: boolean;
+  web3Triggered: boolean;
 }
 
 export function buildAdUrl(job: Pick<JobPost, 'boardType' | 'category'>): string {
@@ -73,13 +82,81 @@ export async function submitToWeb3Forms(
   }
 }
 
+async function sendDualEmailViaServer(params: {
+  job: JobPost;
+  ownerEmail: string;
+  ownerName: string;
+  categoryName: string;
+  adUrl: string;
+  renewUrl: string;
+  includeAdmin: boolean;
+}): Promise<{ configured: boolean; userSent: boolean; adminSent: boolean }> {
+  try {
+    const fbUser = firebaseAuth.currentUser;
+    const firebaseIdToken = fbUser ? await fbUser.getIdToken().catch(() => '') : '';
+    const sessionToken = getUserAuthToken();
+    if (!firebaseIdToken && !sessionToken) {
+      return { configured: false, userSent: false, adminSent: false };
+    }
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (sessionToken) {
+      headers.Authorization = `Bearer ${sessionToken}`;
+    }
+
+    const response = await fetch('/api/notifications/ad-published', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        firebaseIdToken,
+        ownerEmail: params.ownerEmail,
+        ownerName: params.ownerName,
+        categoryName: params.categoryName,
+        adUrl: params.adUrl,
+        renewUrl: params.renewUrl,
+        includeAdmin: params.includeAdmin,
+        job: {
+          title: params.job.title,
+          description: params.job.description,
+          city: params.job.city,
+          municipality: params.job.municipality,
+          phone: params.job.phone,
+          contact: params.job.contact,
+          boardType: params.job.boardType,
+          budgetRsd: params.job.budgetRsd,
+        },
+      }),
+    });
+
+    if (!response.ok) {
+      return { configured: false, userSent: false, adminSent: false };
+    }
+
+    const data = (await response.json()) as {
+      configured?: boolean;
+      userSent?: boolean;
+      adminSent?: boolean;
+    };
+    return {
+      configured: Boolean(data.configured),
+      userSent: Boolean(data.userSent),
+      adminSent: Boolean(data.adminSent),
+    };
+  } catch {
+    return { configured: false, userSent: false, adminSent: false };
+  }
+}
+
 export async function sendAdPublishedNotificationEmail(params: {
   job: JobPost;
   ownerEmail: string;
   ownerName: string;
   categoryName: string;
-}): Promise<Web3FormsResult> {
+}): Promise<AdEmailDispatchResult> {
   const { job, ownerEmail, ownerName, categoryName } = params;
+  const cleanOwnerEmail = ownerEmail.trim();
   const adUrl = buildAdUrl(job);
   const renewUrl = buildAdRenewUrl(job.id);
   const budgetText = job.budgetRsd ? formatRsd(job.budgetRsd) : 'Po dogovoru';
@@ -94,13 +171,14 @@ export async function sendAdPublishedNotificationEmail(params: {
   const message = [
     `Poštovani/a ${ownerName},`,
     '',
-    `Vaš oglas na platformi Majstorteka je uspešno kreiran i sada je aktivan i vidljiv posetiocima.`,
+    `Oglas na platformi Majstorteka je uspešno kreiran u Firestore bazi i odmah je aktivan i vidljiv posetiocima.`,
     '',
     `Detalji oglasa:`,
     `- Naslov: ${job.title}`,
     `- Sekcija: ${boardLabel}`,
     `- Kategorija: ${categoryName}`,
     `- Mesto: ${job.city}${job.municipality ? `, ${job.municipality}` : ''}`,
+    `- Oglašivač: ${job.contact} (${cleanOwnerEmail})`,
     ...(job.phone ? [`- Telefon za kontakt: ${job.phone}`] : []),
     `- Budžet / cena: ${budgetText}`,
     `- Opis: ${job.description}`,
@@ -110,26 +188,70 @@ export async function sendAdPublishedNotificationEmail(params: {
     `Link za brzu obnovu oglasa: ${renewUrl}`,
   ].join('\n');
 
-  return submitToWeb3Forms({
-    subject: 'Vaš oglas na Majstorteci je uspešno objavljen!',
-    tip_obavestenja: 'Potvrda o uspešno objavljenom oglasu',
-    from_name: ownerName,
-    email: ownerEmail,
-    replyto: ownerEmail,
-    korisnik_email: ownerEmail,
-    naslov_oglasa: job.title,
-    smer_oglasa: boardLabel,
-    kategorija: categoryName,
-    grad: job.city,
-    opstina: job.municipality,
-    kontakt: job.contact,
-    telefon: job.phone,
-    budzet_rsd: budgetText,
-    broj_slika: job.images?.length ?? 0,
-    link_oglasa: adUrl,
-    link_za_obnovu: renewUrl,
-    message,
-  });
+  const isDifferentFromAdmin =
+    Boolean(cleanOwnerEmail) &&
+    cleanOwnerEmail.toLowerCase() !== ADMIN_NOTIFICATION_EMAIL;
+
+  const [web3Result, serverResult] = await Promise.all([
+    submitToWeb3Forms({
+      subject: `Potvrda objave oglasa na Majstorteci: ${job.title}`,
+      tip_obavestenja: 'Potvrda o uspešno objavljenom oglasu (Administrator + Korisnik)',
+      from_name: ownerName,
+      email: cleanOwnerEmail,
+      replyto: cleanOwnerEmail,
+      ccemail: isDifferentFromAdmin ? cleanOwnerEmail : undefined,
+      admin_email: ADMIN_NOTIFICATION_EMAIL,
+      korisnik_email: cleanOwnerEmail,
+      naslov_oglasa: job.title,
+      smer_oglasa: boardLabel,
+      kategorija: categoryName,
+      grad: job.city,
+      opstina: job.municipality,
+      kontakt: job.contact,
+      telefon: job.phone,
+      budzet_rsd: budgetText,
+      broj_slika: job.images?.length ?? 0,
+      link_oglasa: adUrl,
+      link_za_obnovu: renewUrl,
+      message,
+    }),
+    cleanOwnerEmail
+      ? sendDualEmailViaServer({
+          job,
+          ownerEmail: cleanOwnerEmail,
+          ownerName,
+          categoryName,
+          adUrl,
+          renewUrl,
+          includeAdmin: false,
+        })
+      : Promise.resolve({ configured: false, userSent: false, adminSent: false }),
+  ]);
+
+  let adminDispatched = web3Result.success || serverResult.adminSent;
+  if (!web3Result.success && serverResult.configured && cleanOwnerEmail) {
+    const adminFallback = await sendDualEmailViaServer({
+      job,
+      ownerEmail: cleanOwnerEmail,
+      ownerName,
+      categoryName,
+      adUrl,
+      renewUrl,
+      includeAdmin: true,
+    });
+    adminDispatched = adminFallback.adminSent || adminDispatched;
+  }
+
+  const userDispatched =
+    serverResult.userSent || (web3Result.success && !isDifferentFromAdmin);
+
+  return {
+    success: adminDispatched || userDispatched || web3Result.success,
+    adminDispatched,
+    userDispatched,
+    web3Triggered: web3Result.success,
+    message: web3Result.message,
+  };
 }
 
 export async function sendNewOfferNotificationEmail(params: {

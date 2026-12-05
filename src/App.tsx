@@ -1044,7 +1044,7 @@ export default function App() {
 
   const handlePublishJob = useCallback(
     async (
-      jobData: Omit<JobPost, 'id' | 'createdAt' | 'offers'>
+      jobData: Omit<JobPost, 'id' | 'createdAt' | 'offers'> & { id?: string }
     ): Promise<JobPost | null> => {
       if (
         !currentUser ||
@@ -1326,7 +1326,9 @@ export default function App() {
   const handleSubmitPromoApplication = useCallback(
     async (
       appData: Omit<PromoApplication, 'id' | 'createdAt'>,
-      optionalJob?: Omit<JobPost, 'id' | 'createdAt' | 'offers'>
+      optionalJob?: Omit<JobPost, 'id' | 'createdAt' | 'offers'> & {
+        id?: string;
+      }
     ): Promise<JobPost | null> => {
       if (
         optionalJob &&

@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ImagePlus,
   Lock,
+  Mail,
   MapPin,
   Phone,
   PlusCircle,
@@ -12,24 +13,24 @@ import {
   X,
 } from 'lucide-react';
 import { CATEGORIES, QUICK_TAGS } from '../data/initialData';
+import { firebaseAuth } from '../firebase';
 import { CityAutocompleteInput } from './CityAutocompleteInput';
 import {
   CategoryId,
   CityName,
+  computeAdExpiresAt,
   JobBoardType,
   JobPost,
   normalizePhoneToInternational,
   SiteSettings,
   UserProfile,
 } from '../types/poslomat';
+import { generateFirestoreId } from '../utils/firestoreJobs';
 import {
   compressImageToDataUrl,
   MAX_JOB_IMAGES,
 } from '../utils/imageCompression';
-import {
-  sendAdPublishedNotificationEmail,
-  SUCCESS_FORM_MESSAGE,
-} from '../utils/web3forms';
+import { sendAdPublishedNotificationEmail } from '../utils/web3forms';
 
 interface HeroSectionProps {
   settings: SiteSettings;
@@ -39,7 +40,7 @@ interface HeroSectionProps {
   preselectedBoard?: { type: JobBoardType; nonce: number } | null;
   onOpenAuth: (notice?: string) => void;
   onPublishJob: (
-    jobData: Omit<JobPost, 'id' | 'createdAt' | 'offers'>
+    jobData: Omit<JobPost, 'id' | 'createdAt' | 'offers'> & { id?: string }
   ) => Promise<JobPost | null>;
   onViewPublishedAd?: (job: JobPost, mode: 'board' | 'category') => void;
 }
@@ -63,6 +64,9 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
     currentUser ? currentUser.companyName || currentUser.name : ''
   );
   const [phone, setPhone] = useState(currentUser?.phone || '');
+  const [email, setEmail] = useState(
+    currentUser?.email || firebaseAuth.currentUser?.email || ''
+  );
   const [budgetInput, setBudgetInput] = useState('');
   const [images, setImages] = useState<string[]>([]);
   const [isCompressingImages, setIsCompressingImages] = useState(false);
@@ -96,6 +100,11 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
       }
       if (currentUser.city) {
         setCity(currentUser.city);
+      }
+      const resolvedEmail =
+        currentUser.email || firebaseAuth.currentUser?.email || '';
+      if (resolvedEmail) {
+        setEmail(resolvedEmail);
       }
     }
   }, [currentUser]);
@@ -131,9 +140,13 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
     setSuccessMsg(null);
     setLastPublishedJob(null);
 
-    if (!currentUser) {
+    if (
+      !currentUser ||
+      !firebaseAuth.currentUser ||
+      !firebaseAuth.currentUser.emailVerified
+    ) {
       const authRequiredMessage =
-        'Objavljivanje oglasa je zabranjeno neprijavljenim posetiocima. Prijava je neophodna — prijavite se ili se registrujte da biste objavili oglas.';
+        'Za objavu oglasa i automatsku sinhronizaciju na svim uređajima prijavite se putem Google (Gmail) naloga.';
       setErrorMsg(authRequiredMessage);
       onOpenAuth(authRequiredMessage);
       return;
@@ -143,6 +156,12 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
     const trimmedCity = city.trim();
     const trimmedContact = contact.trim();
     const normalizedPhone = normalizePhoneToInternational(phone);
+    const trimmedEmail = (
+      email.trim() ||
+      currentUser.email ||
+      firebaseAuth.currentUser.email ||
+      ''
+    ).trim();
 
     if (trimmedDesc.length < 10 || trimmedDesc.length > 3000) {
       setErrorMsg('Opis posla mora imati između 10 i 3000 karaktera.');
@@ -158,6 +177,10 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
     }
     if (!normalizedPhone) {
       setErrorMsg('Unesite ispravan broj telefona (npr. 064 123 4567) za poziv, Viber i WhatsApp.');
+      return;
+    }
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setErrorMsg('Unesite ispravnu e-mail adresu za slanje potvrde o objavi oglasa.');
       return;
     }
 
@@ -179,56 +202,108 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
       currentUser?.isPro && currentUser.accountType === 'firma'
     );
 
+    const preGeneratedJobId = generateFirestoreId('job');
+    const nowIso = new Date().toISOString();
+    const expiresAt = computeAdExpiresAt(nowIso);
+    const trimmedMunicipality = municipality.trim() || undefined;
+    const ownerDisplayName =
+      trimmedContact || currentUser.companyName || currentUser.name;
+
+    const jobDraftForEmail: JobPost = {
+      id: preGeneratedJobId,
+      authorUid: firebaseAuth.currentUser.uid,
+      ownerId: firebaseAuth.currentUser.uid,
+      ownerName: ownerDisplayName,
+      ownerEmail: trimmedEmail,
+      title: jobTitle,
+      description: trimmedDesc,
+      city: trimmedCity,
+      municipality: trimmedMunicipality,
+      category,
+      contact: trimmedContact,
+      phone: normalizedPhone,
+      budgetRsd: parsedBudget,
+      createdAt: nowIso,
+      expiresAt,
+      offers: [],
+      offersCount: 0,
+      status: 'active',
+      boardType,
+      verifiedFirm: isVerifiedFirm || undefined,
+      packageType: isVerifiedFirm ? 'biznis' : undefined,
+      images: images.length > 0 ? images : undefined,
+    };
+
     setIsSubmitting(true);
 
     try {
-      const createdJob = await onPublishJob({
-        title: jobTitle,
-        description: trimmedDesc,
-        city: trimmedCity,
-        municipality: municipality.trim() || undefined,
-        category,
-        contact: trimmedContact,
-        phone: normalizedPhone,
-        budgetRsd: parsedBudget,
-        status: 'active',
-        boardType,
-        verifiedFirm: isVerifiedFirm || undefined,
-        packageType: isVerifiedFirm ? 'biznis' : undefined,
-        images: images.length > 0 ? images : undefined,
-      });
+      // Istovremeni upis u Firestore bazu za trenutni prikaz na sajtu + pokretanje potvrde na email administratoru i korisniku
+      const [publishSettled, emailSettled] = await Promise.allSettled([
+        onPublishJob({
+          id: preGeneratedJobId,
+          title: jobTitle,
+          description: trimmedDesc,
+          city: trimmedCity,
+          municipality: trimmedMunicipality,
+          category,
+          contact: trimmedContact,
+          phone: normalizedPhone,
+          budgetRsd: parsedBudget,
+          status: 'active',
+          boardType,
+          verifiedFirm: isVerifiedFirm || undefined,
+          packageType: isVerifiedFirm ? 'biznis' : undefined,
+          images: images.length > 0 ? images : undefined,
+        }),
+        sendAdPublishedNotificationEmail({
+          job: jobDraftForEmail,
+          ownerEmail: trimmedEmail,
+          ownerName: ownerDisplayName,
+          categoryName,
+        }),
+      ]);
 
+      if (publishSettled.status === 'rejected') {
+        throw publishSettled.reason;
+      }
+
+      const createdJob = publishSettled.value;
       if (!createdJob) {
         setIsSubmitting(false);
         return;
       }
 
-      // Slanje potvrde mejlom u pozadini bez zadržavanja trenutne objave oglasa na sajtu
-      void sendAdPublishedNotificationEmail({
-        job: createdJob,
-        ownerEmail: currentUser.email,
-        ownerName: currentUser.companyName || currentUser.name,
-        categoryName,
-      });
+      const emailResult =
+        emailSettled.status === 'fulfilled' ? emailSettled.value : null;
 
       setIsSubmitting(false);
       setLastPublishedJob(createdJob);
       setDescription('');
-      setCity('');
       setMunicipality('');
-      setContact('');
-      setPhone('');
       setBudgetInput('');
       setImages([]);
       setImageUploadError(null);
       setActiveTag(null);
-      setSuccessMsg(SUCCESS_FORM_MESSAGE);
+      setCity(currentUser.city || '');
+      setContact(currentUser.companyName || currentUser.name || '');
+      setPhone(currentUser.phone || '');
+      setEmail(currentUser.email || firebaseAuth.currentUser.email || '');
+
+      if (emailResult?.success) {
+        setSuccessMsg(
+          `Oglas je odmah sačuvan u Firestore bazi i prikazan na sajtu, a potvrda je poslata na email administratora i korisnika (${trimmedEmail}).`
+        );
+      } else {
+        setSuccessMsg(
+          `Oglas je odmah sačuvan u Firestore bazi i prikazan na sajtu (slanje email potvrde nije uspelo u ovom trenutku).`
+        );
+      }
     } catch (err) {
       setIsSubmitting(false);
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Došlo je do greške prilikom upisa oglasa na server. Pokušajte ponovo.'
+          : 'Došlo je do greške prilikom upisa oglasa u Firestore bazu. Pokušajte ponovo.'
       );
     }
   };
@@ -728,6 +803,36 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                       </p>
                     )}
                   </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="job-email"
+                    className="block text-sm font-semibold text-slate-800 mb-1.5"
+                  >
+                    E-mail za potvrdu objave <span className="text-orange-600">*</span>
+                  </label>
+                  <div className="relative">
+                    <Mail
+                      className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="job-email"
+                      type="email"
+                      required
+                      value={email}
+                      onChange={(e) => {
+                        setEmail(e.target.value);
+                        if (errorMsg) setErrorMsg(null);
+                      }}
+                      placeholder="vas.email@gmail.com"
+                      className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#F97316] focus:outline-none focus:ring-2 focus:ring-orange-500/20"
+                    />
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Na ovu adresu i na adresu administratora odmah šaljemo potvrdu o uspešnoj objavi oglasa.
+                  </p>
                 </div>
 
                 {errorMsg && (

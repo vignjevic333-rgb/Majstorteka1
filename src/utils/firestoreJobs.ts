@@ -237,7 +237,7 @@ export function subscribeToSiteSettings(
 }
 
 export async function createJobInFirestore(
-  jobData: Omit<JobPost, 'id' | 'createdAt' | 'offers'>,
+  jobData: Omit<JobPost, 'id' | 'createdAt' | 'offers'> & { id?: string },
   currentUser: UserProfile
 ): Promise<JobPost> {
   const fbUser = firebaseAuth.currentUser;
@@ -256,7 +256,10 @@ export async function createJobInFirestore(
     );
   }
 
-  const id = generateFirestoreId('job');
+  const id =
+    jobData.id && /^[a-zA-Z0-9_-]{3,80}$/.test(jobData.id)
+      ? jobData.id
+      : generateFirestoreId('job');
   const title = jobData.title.trim().slice(0, 140);
   const description = jobData.description.trim().slice(0, 3000);
   const city = jobData.city.trim().slice(0, 100);

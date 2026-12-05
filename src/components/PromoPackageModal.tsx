@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Tag, X } from 'lucide-react';
 import { CATEGORIES, EMPLOYER_PACKAGES } from '../data/initialData';
+import { firebaseAuth } from '../firebase';
 import { CityAutocompleteInput } from './CityAutocompleteInput';
 import {
   CategoryId,
   CityName,
+  computeAdExpiresAt,
   JobBoardType,
   JobPost,
   normalizePhoneToInternational,
@@ -12,6 +14,7 @@ import {
   PromoApplication,
   UserProfile,
 } from '../types/poslomat';
+import { generateFirestoreId } from '../utils/firestoreJobs';
 import {
   sendAdPublishedNotificationEmail,
   submitToWeb3Forms,
@@ -25,7 +28,9 @@ interface PromoPackageModalProps {
   onOpenAuth: (notice?: string) => void;
   onSubmitApplication: (
     application: Omit<PromoApplication, 'id' | 'createdAt'>,
-    optionalJob?: Omit<JobPost, 'id' | 'createdAt' | 'offers'>
+    optionalJob?: Omit<JobPost, 'id' | 'createdAt' | 'offers'> & {
+      id?: string;
+    }
   ) => Promise<JobPost | null>;
 }
 
@@ -61,11 +66,30 @@ export const PromoPackageModal: React.FC<PromoPackageModalProps> = ({
   );
   const [jobDescription, setJobDescription] = useState('');
   const [jobPhone, setJobPhone] = useState(currentUser?.phone || '');
+  const [jobEmail, setJobEmail] = useState(
+    currentUser?.email || firebaseAuth.currentUser?.email || ''
+  );
   const [category, setCategory] = useState<CategoryId>('sitne-popravke');
   const [budgetInput, setBudgetInput] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    setEmployerName((prev) => prev || currentUser.companyName || currentUser.name || '');
+    setContact(
+      (prev) =>
+        prev ||
+        [currentUser.phone, currentUser.email].filter(Boolean).join(' / ')
+    );
+    setCity((prev) => prev || currentUser.city || '');
+    setJobPhone((prev) => prev || currentUser.phone || '');
+    setJobEmail(
+      (prev) =>
+        prev || currentUser.email || firebaseAuth.currentUser?.email || ''
+    );
+  }, [currentUser]);
 
   const isPaidPromoPackage =
     packageId === 'istaknuti' || packageId === 'biznis';
@@ -91,11 +115,20 @@ export const PromoPackageModal: React.FC<PromoPackageModalProps> = ({
       return;
     }
 
-    let optionalJob: Omit<JobPost, 'id' | 'createdAt' | 'offers'> | undefined;
+    let optionalJob:
+      | (Omit<JobPost, 'id' | 'createdAt' | 'offers'> & { id?: string })
+      | undefined;
+    let draftJobForEmail: JobPost | null = null;
+    let trimmedJobEmail = '';
+
     if (publishNow) {
-      if (!currentUser) {
+      if (
+        !currentUser ||
+        !firebaseAuth.currentUser ||
+        !firebaseAuth.currentUser.emailVerified
+      ) {
         const authRequiredMessage =
-          'Kreiranje i objavljivanje oglasa dozvoljeno je isključivo prijavljenim korisnicima. Prijava je neophodna.';
+          'Kreiranje i objavljivanje oglasa dozvoljeno je isključivo prijavljenim korisnicima. Prijava putem Google naloga je neophodna.';
         setErrorMsg(authRequiredMessage);
         onOpenAuth(authRequiredMessage);
         return;
@@ -118,6 +151,17 @@ export const PromoPackageModal: React.FC<PromoPackageModalProps> = ({
         return;
       }
 
+      trimmedJobEmail = (
+        jobEmail.trim() ||
+        currentUser.email ||
+        firebaseAuth.currentUser.email ||
+        ''
+      ).trim();
+      if (!trimmedJobEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedJobEmail)) {
+        setErrorMsg('Unesite ispravnu e-mail adresu za slanje potvrde objave oglasa.');
+        return;
+      }
+
       let parsedBudget: number | null = null;
       if (budgetInput.trim() !== '') {
         const numeric = Number(budgetInput.replace(/\D/g, ''));
@@ -134,7 +178,11 @@ export const PromoPackageModal: React.FC<PromoPackageModalProps> = ({
           ? firstSentence
           : `${firstSentence.slice(0, 65).trim()}...`;
 
+      const preGeneratedJobId = generateFirestoreId('job');
+      const nowIso = new Date().toISOString();
+
       optionalJob = {
+        id: preGeneratedJobId,
         title: derivedTitle,
         description: trimmedDesc,
         city: city.trim(),
@@ -142,6 +190,30 @@ export const PromoPackageModal: React.FC<PromoPackageModalProps> = ({
         contact: employerName.trim(),
         phone: normalizedJobPhone,
         budgetRsd: parsedBudget,
+        isFeatured: packageId === 'istaknuti' || packageId === 'biznis',
+        packageType: packageId,
+        boardType: publishBoardType,
+        verifiedFirm: packageId === 'biznis' ? true : undefined,
+      };
+
+      draftJobForEmail = {
+        id: preGeneratedJobId,
+        authorUid: firebaseAuth.currentUser.uid,
+        ownerId: firebaseAuth.currentUser.uid,
+        ownerName: employerName.trim(),
+        ownerEmail: trimmedJobEmail,
+        title: derivedTitle,
+        description: trimmedDesc,
+        city: city.trim(),
+        category,
+        contact: employerName.trim(),
+        phone: normalizedJobPhone,
+        budgetRsd: parsedBudget,
+        createdAt: nowIso,
+        expiresAt: computeAdExpiresAt(nowIso),
+        offers: [],
+        offersCount: 0,
+        status: 'active',
         isFeatured: packageId === 'istaknuti' || packageId === 'biznis',
         packageType: packageId,
         boardType: publishBoardType,
@@ -156,57 +228,64 @@ export const PromoPackageModal: React.FC<PromoPackageModalProps> = ({
         ? referralCode.trim().toUpperCase()
         : undefined;
 
-    let createdJob: JobPost | null = null;
+    const promoPayload: Omit<PromoApplication, 'id' | 'createdAt'> = {
+      employerName: employerName.trim(),
+      contact: contact.trim(),
+      city: city.trim(),
+      packageId,
+      packageName: selectedPackage.name,
+      note: note.trim() || undefined,
+      referralCode: normalizedReferralCode,
+      referralApproved: false,
+    };
+
     try {
-      createdJob = await onSubmitApplication(
-        {
-          employerName: employerName.trim(),
-          contact: contact.trim(),
-          city: city.trim(),
-          packageId,
-          packageName: selectedPackage.name,
-          note: note.trim() || undefined,
-          referralCode: normalizedReferralCode,
-          referralApproved: false,
-        },
-        optionalJob
-      );
+      const promoEmailPromise = submitToWeb3Forms({
+        tip_forme: 'Prijava poslodavca za promo paket',
+        from_name: employerName.trim(),
+        poslodavac: employerName.trim(),
+        kontakt: contact.trim(),
+        grad: city.trim(),
+        paket: selectedPackage.name,
+        kod_za_preporuku: normalizedReferralCode || 'Nije unet',
+        napomena: note.trim() || undefined,
+        objavljen_oglas: optionalJob ? optionalJob.description : 'Ne',
+        budzet_rsd:
+          optionalJob && optionalJob.budgetRsd
+            ? `${optionalJob.budgetRsd} RSD`
+            : undefined,
+      });
+
+      const adEmailPromise =
+        draftJobForEmail && trimmedJobEmail
+          ? sendAdPublishedNotificationEmail({
+              job: draftJobForEmail,
+              ownerEmail: trimmedJobEmail,
+              ownerName: employerName.trim(),
+              categoryName:
+                CATEGORIES.find((c) => c.id === draftJobForEmail!.category)
+                  ?.name || draftJobForEmail.category,
+            })
+          : Promise.resolve(null);
+
+      // Istovremeni upis u Firestore bazu + slanje potvrde na email administratoru i korisniku
+      const [submitSettled] = await Promise.allSettled([
+        onSubmitApplication(promoPayload, optionalJob),
+        promoEmailPromise,
+        adEmailPromise,
+      ]);
+
+      if (submitSettled.status === 'rejected') {
+        throw submitSettled.reason;
+      }
     } catch (err) {
       setIsSubmitting(false);
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Došlo je do greške prilikom slanja prijave na server.'
+          : 'Došlo je do greške prilikom slanja prijave u Firestore bazu.'
       );
       return;
-    }
-
-    void submitToWeb3Forms({
-      tip_forme: 'Prijava poslodavca za promo paket',
-      from_name: employerName.trim(),
-      poslodavac: employerName.trim(),
-      kontakt: contact.trim(),
-      grad: city.trim(),
-      paket: selectedPackage.name,
-      kod_za_preporuku: normalizedReferralCode || 'Nije unet',
-      napomena: note.trim() || undefined,
-      objavljen_oglas: optionalJob ? optionalJob.description : 'Ne',
-      budzet_rsd:
-        optionalJob && optionalJob.budgetRsd
-          ? `${optionalJob.budgetRsd} RSD`
-          : undefined,
-    });
-
-    if (createdJob && currentUser) {
-      const categoryName =
-        CATEGORIES.find((c) => c.id === createdJob.category)?.name ||
-        createdJob.category;
-      void sendAdPublishedNotificationEmail({
-        job: createdJob,
-        ownerEmail: currentUser.email,
-        ownerName: currentUser.companyName || currentUser.name,
-        categoryName,
-      });
     }
 
     setIsSubmitting(false);
@@ -217,8 +296,13 @@ export const PromoPackageModal: React.FC<PromoPackageModalProps> = ({
     setReferralCode('');
     setJobDescription('');
     setJobPhone('');
+    setJobEmail(currentUser?.email || firebaseAuth.currentUser?.email || '');
     setBudgetInput('');
-    setSuccessMsg(SUCCESS_FORM_MESSAGE);
+    setSuccessMsg(
+      draftJobForEmail && trimmedJobEmail
+        ? `Oglas je odmah sačuvan u Firestore bazi i prikazan na sajtu, a potvrda je poslata na email administratora i korisnika (${trimmedJobEmail}).`
+        : SUCCESS_FORM_MESSAGE
+    );
   };
 
   return (
@@ -499,28 +583,51 @@ export const PromoPackageModal: React.FC<PromoPackageModalProps> = ({
                   </div>
                 </div>
 
-                <div>
-                  <label
-                    htmlFor="promo-job-phone"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
-                  >
-                    Broj telefona za oglas <span className="text-orange-600">*</span>
-                  </label>
-                  <input
-                    id="promo-job-phone"
-                    type="tel"
-                    required={publishNow}
-                    value={jobPhone}
-                    onChange={(e) => setJobPhone(e.target.value)}
-                    placeholder="Npr. 064 123 4567"
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 tabular-nums focus:border-[#F97316] focus:outline-none focus:ring-2 focus:ring-orange-500/20"
-                  />
-                  {normalizePhoneToInternational(jobPhone) && (
-                    <p className="text-[11px] text-emerald-700 mt-1 tabular-nums">
-                      Međunarodni format (Viber/WhatsApp):{' '}
-                      <strong>{normalizePhoneToInternational(jobPhone)}</strong>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="promo-job-phone"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Broj telefona za oglas <span className="text-orange-600">*</span>
+                    </label>
+                    <input
+                      id="promo-job-phone"
+                      type="tel"
+                      required={publishNow}
+                      value={jobPhone}
+                      onChange={(e) => setJobPhone(e.target.value)}
+                      placeholder="Npr. 064 123 4567"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 tabular-nums focus:border-[#F97316] focus:outline-none focus:ring-2 focus:ring-orange-500/20"
+                    />
+                    {normalizePhoneToInternational(jobPhone) && (
+                      <p className="text-[11px] text-emerald-700 mt-1 tabular-nums">
+                        Međunarodni format (Viber/WhatsApp):{' '}
+                        <strong>{normalizePhoneToInternational(jobPhone)}</strong>
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="promo-job-email"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      E-mail za potvrdu objave <span className="text-orange-600">*</span>
+                    </label>
+                    <input
+                      id="promo-job-email"
+                      type="email"
+                      required={publishNow}
+                      value={jobEmail}
+                      onChange={(e) => setJobEmail(e.target.value)}
+                      placeholder="vas.email@gmail.com"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#F97316] focus:outline-none focus:ring-2 focus:ring-orange-500/20"
+                    />
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Potvrda se šalje korisniku i administratoru.
                     </p>
-                  )}
+                  </div>
                 </div>
               </div>
             )}
